@@ -1,0 +1,307 @@
+{
+  "entities": {
+    "MemberPrivate": {
+      "title": "MemberPrivate",
+      "description": "Dados privados do usuário autenticado (PII isolada: e-mail).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 180 },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "papel": { "type": "string", "enum": ["admin", "colaborador"] },
+        "ativo": { "type": "boolean" },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "nome", "papel", "ativo", "adminUids", "createdAt", "updatedAt"]
+    },
+    "StaffDirectory": {
+      "title": "StaffDirectory",
+      "description": "Diretório operacional da equipe do escritório (sem PII como e-mail).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "papel": { "type": "string", "enum": ["admin", "colaborador"] },
+        "ativo": { "type": "boolean" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nome", "papel", "ativo", "memberUids", "createdAt", "updatedAt"]
+    },
+    "OfficeInvite": {
+      "title": "OfficeInvite",
+      "description": "Convite autorizado pelo administrador para ingresso de colega no escritório.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 180 },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "papel": { "type": "string", "enum": ["admin", "colaborador"] },
+        "ativo": { "type": "boolean" },
+        "adminUids": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "nome", "papel", "ativo", "adminUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Cliente": {
+      "title": "Cliente",
+      "description": "Cadastro de empresa cliente do escritório contábil.",
+      "type": "object",
+      "properties": {
+        "razaoSocial": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "cnpj": { "type": "string", "minLength": 11, "maxLength": 18, "pattern": "^(\\d{2}\\.\\d{3}\\.\\d{3}\\/\\d{4}-\\d{2}|\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}|\\d{14}|\\d{11})$" },
+        "regime": { "type": "string", "enum": ["simples_nacional", "lucro_presumido", "lucro_real", "indefinido"] },
+        "temEmpregados": { "type": "boolean" },
+        "temProLabore": { "type": "boolean" },
+        "entregaEfdReinf": { "type": "boolean" },
+        "obrigaEcd": { "type": "boolean" },
+        "declaraDms": { "type": "boolean" },
+        "declaraSpedIcms": { "type": "boolean" },
+        "responsavelId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responsavelNome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "ativo": { "type": "boolean" },
+        "observacoes": { "type": "string", "maxLength": 500 },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "razaoSocial",
+        "cnpj",
+        "regime",
+        "temEmpregados",
+        "temProLabore",
+        "entregaEfdReinf",
+        "obrigaEcd",
+        "responsavelId",
+        "responsavelNome",
+        "ativo",
+        "observacoes",
+        "memberUids",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Obrigacao": {
+      "title": "Obrigacao",
+      "description": "Obrigação fiscal, contábil, trabalhista ou tarefa avulsa por cliente e competência.",
+      "type": "object",
+      "properties": {
+        "clienteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clienteNome": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "clienteCnpj": { "type": "string", "minLength": 11, "maxLength": 18 },
+        "regime": { "type": "string", "enum": ["simples_nacional", "lucro_presumido", "lucro_real", "indefinido"] },
+        "competencia": { "type": "string", "minLength": 4, "maxLength": 12, "pattern": "^(\\d{4}-\\d{2}|\\d{4}|\\d{4}-Q[1-4])$" },
+        "tipo": { "type": "string", "enum": ["recorrente", "avulsa"] },
+        "codigoRegra": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "categoriaAba": { "type": "string", "enum": ["simples_nacional", "dms", "folha_pagamento", "pis_cofins", "irpj_csll", "sped_icms", "efd_contribuicoes", "outras"] },
+        "vencimentoOriginal": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "vencimentoAtual": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "vencimentoEditadoManual": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pendente", "em_andamento", "enviado", "dispensado"] },
+        "dataEnvio": { "type": "string", "maxLength": 10 },
+        "recibo": { "type": "string", "maxLength": 120 },
+        "observacao": { "type": "string", "maxLength": 600 },
+        "responsavelId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responsavelNome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "criadoPorUid": { "type": "string", "maxLength": 128 },
+        "criadoPorNome": { "type": "string", "maxLength": 120 },
+        "criadoEmIso": { "type": "string", "maxLength": 32 },
+        "concluidoPorUid": { "type": "string", "maxLength": 128 },
+        "concluidoPorNome": { "type": "string", "maxLength": 120 },
+        "dataConclusao": { "type": "string", "maxLength": 32 },
+        "alteradoPorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "alteradoPorNome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "alteradoEmIso": { "type": "string", "maxLength": 32 },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clienteId",
+        "clienteNome",
+        "clienteCnpj",
+        "regime",
+        "competencia",
+        "tipo",
+        "codigoRegra",
+        "nome",
+        "vencimentoOriginal",
+        "vencimentoAtual",
+        "vencimentoEditadoManual",
+        "status",
+        "dataEnvio",
+        "recibo",
+        "observacao",
+        "responsavelId",
+        "responsavelNome",
+        "alteradoPorUid",
+        "alteradoPorNome",
+        "memberUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RegraObrigacao": {
+      "title": "RegraObrigacao",
+      "description": "Regra editável de cálculo de vencimento e elegibilidade das obrigações.",
+      "type": "object",
+      "properties": {
+        "codigo": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[A-Z0-9_]+$" },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "categoria": { "type": "string", "enum": ["trabalhista", "federal", "simples", "anual"] },
+        "periodicidade": { "type": "string", "enum": ["mensal", "trimestral", "anual", "decimo_terceiro_1", "decimo_terceiro_2"] },
+        "regimes": { "type": "array" },
+        "criteriosPerfil": { "type": "array" },
+        "tipoDia": { "type": "string", "enum": ["dia_fixo", "dia_util_fiscal", "dia_util_salario_com_sabado", "ultimo_dia_util"] },
+        "diaReferencia": { "type": "integer" },
+        "mesesOffset": { "type": "integer" },
+        "mesFixoEntrega": { "type": "integer" },
+        "ajusteDiaNaoUtil": { "type": "string", "enum": ["antecipa", "posterga", "mantem"] },
+        "baseLegal": { "type": "string", "maxLength": 240 },
+        "ativo": { "type": "boolean" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "codigo",
+        "nome",
+        "categoria",
+        "periodicidade",
+        "regimes",
+        "criteriosPerfil",
+        "tipoDia",
+        "diaReferencia",
+        "mesesOffset",
+        "mesFixoEntrega",
+        "ajusteDiaNaoUtil",
+        "baseLegal",
+        "ativo",
+        "memberUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Feriado": {
+      "title": "Feriado",
+      "description": "Feriados nacionais, estaduais ou municipais editáveis para cálculo de dias úteis.",
+      "type": "object",
+      "properties": {
+        "data": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "esfera": { "type": "string", "enum": ["nacional", "estadual", "municipal"] },
+        "recorrenteAnual": { "type": "boolean" },
+        "ativo": { "type": "boolean" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["data", "nome", "esfera", "recorrenteAnual", "ativo", "memberUids", "createdAt", "updatedAt"]
+    },
+    "AuditoriaLog": {
+      "title": "AuditoriaLog",
+      "description": "Registro imutável de alterações operacionais para rastreabilidade LGPD.",
+      "type": "object",
+      "properties": {
+        "entidade": { "type": "string", "enum": ["obrigacao", "cliente", "regra", "feriado", "equipe", "backup", "documento"] },
+        "entidadeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "acao": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "resumo": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "autorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "autorNome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entidade", "entidadeId", "acao", "resumo", "autorUid", "autorNome", "memberUids", "createdAt"]
+    },
+    "DocumentoObrigacao": {
+      "title": "DocumentoObrigacao",
+      "description": "Metadados de documento ou guia anexado permanentemente a uma obrigação.",
+      "type": "object",
+      "properties": {
+        "obrigacaoId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clienteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clienteNome": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "clienteCnpj": { "type": "string", "minLength": 11, "maxLength": 18 },
+        "competencia": { "type": "string", "minLength": 4, "maxLength": 12 },
+        "categoriaAba": { "type": "string", "enum": ["simples_nacional", "dms", "folha_pagamento", "pis_cofins", "irpj_csll", "sped_icms", "efd_contribuicoes", "outras"] },
+        "nomeArquivo": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "extensao": { "type": "string", "enum": ["pdf", "jpg", "jpeg", "png", "xml", "xls", "xlsx", "doc", "docx"] },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tamanhoBytes": { "type": "integer" },
+        "totalPartes": { "type": "integer" },
+        "enviadoPorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "enviadoPorNome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "enviadoEmIso": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["obrigacaoId", "clienteId", "clienteNome", "clienteCnpj", "competencia", "categoriaAba", "nomeArquivo", "extensao", "mimeType", "tamanhoBytes", "totalPartes", "enviadoPorUid", "enviadoPorNome", "enviadoEmIso", "memberUids", "createdAt", "updatedAt"]
+    },
+    "DocumentoChunk": {
+      "title": "DocumentoChunk",
+      "description": "Parte binária (base64) de um documento anexado.",
+      "type": "object",
+      "properties": {
+        "documentoId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "obrigacaoId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "parteIndex": { "type": "integer" },
+        "conteudoBase64": { "type": "string", "minLength": 1, "maxLength": 750000 },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["documentoId", "obrigacaoId", "parteIndex", "conteudoBase64", "memberUids", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/members/{uid}": {
+      "schema": { "$ref": "#/entities/MemberPrivate" },
+      "description": "Perfis privados dos usuários autorizados (inclui e-mail, isolado por PII)."
+    },
+    "/staff_directory/{uid}": {
+      "schema": { "$ref": "#/entities/StaffDirectory" },
+      "description": "Diretório público interno dos 3 usuários para atribuição de responsável."
+    },
+    "/office_invites/{inviteKey}": {
+      "schema": { "$ref": "#/entities/OfficeInvite" },
+      "description": "Convites de acesso gerenciados pelo administrador."
+    },
+    "/clientes/{clienteId}": {
+      "schema": { "$ref": "#/entities/Cliente" },
+      "description": "Cadastro dos clientes (Simples Nacional e Lucro Presumido)."
+    },
+    "/obrigacoes/{obrigacaoId}": {
+      "schema": { "$ref": "#/entities/Obrigacao" },
+      "description": "Obrigações mensais, trimestrais, anuais e tarefas avulsas."
+    },
+    "/obrigacao_documentos/{docId}": {
+      "schema": { "$ref": "#/entities/DocumentoObrigacao" },
+      "description": "Metadados de documentos, declarações, guias e comprovantes anexados."
+    },
+    "/obrigacao_documento_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DocumentoChunk" },
+      "description": "Partes base64 dos documentos armazenados no Firestore."
+    },
+    "/regras_obrigacoes/{regraId}": {
+      "schema": { "$ref": "#/entities/RegraObrigacao" },
+      "description": "Regras editáveis do calendário fiscal."
+    },
+    "/feriados/{feriadoId}": {
+      "schema": { "$ref": "#/entities/Feriado" },
+      "description": "Feriados editáveis para cálculo de dias úteis e prorrogações/antecipações."
+    },
+    "/auditoria/{logId}": {
+      "schema": { "$ref": "#/entities/AuditoriaLog" },
+      "description": "Histórico imutável de auditoria interna."
+    }
+  }
+}

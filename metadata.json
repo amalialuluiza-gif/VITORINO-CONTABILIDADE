@@ -1,0 +1,6 @@
+{
+  "name": "ContábilPrazo",
+  "description": "Sistema interno de controle de obrigações fiscais, contábeis e trabalhistas para escritórios de contabilidade (Simples Nacional e Lucro Presumido).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

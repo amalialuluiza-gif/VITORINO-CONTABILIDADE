@@ -1,0 +1,552 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() && request.auth.token.email.lower() == 'amalialuluiza@gmail.com';
+    }
+
+    function emailKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isActiveMember() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/members/$(request.auth.uid)).data.ativo == true;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isActiveMember() && get(/databases/$(database)/documents/members/$(request.auth.uid)).data.papel == 'admin');
+    }
+
+    function hasValidInviteFor(papel) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/office_invites/$(emailKey(request.auth.token.email)))
+        && get(/databases/$(database)/documents/office_invites/$(emailKey(request.auth.token.email))).data.ativo == true
+        && get(/databases/$(database)/documents/office_invites/$(emailKey(request.auth.token.email))).data.email == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/office_invites/$(emailKey(request.auth.token.email))).data.papel == papel;
+    }
+
+    function isValidUidList(arr) {
+      return arr is list
+        && arr.size() >= 1
+        && arr.size() <= 10
+        && arr[0] is string
+        && arr[0].size() >= 1
+        && arr[0].size() <= 128;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 64));
+    }
+
+    // 3. Entity Validators (Anti-Update-Gap)
+    function isValidMemberPrivate(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'nome', 'papel', 'ativo', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'nome', 'papel', 'ativo', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
+        && data.papel in ['admin', 'colaborador']
+        && data.ativo is bool
+        && isValidUidList(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffDirectory(data, uid) {
+      return data.keys().hasAll(['uid', 'nome', 'papel', 'ativo', 'memberUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'nome', 'papel', 'ativo', 'memberUids', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
+        && data.papel in ['admin', 'colaborador']
+        && data.ativo is bool
+        && isValidUidList(data.memberUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOfficeInvite(data) {
+      return data.keys().hasAll(['email', 'nome', 'papel', 'ativo', 'adminUids', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'nome', 'papel', 'ativo', 'adminUids', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
+        && data.papel in ['admin', 'colaborador']
+        && data.ativo is bool
+        && isValidUidList(data.adminUids)
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCliente(data) {
+      return data.keys().hasAll([
+          'razaoSocial', 'cnpj', 'regime', 'temEmpregados', 'temProLabore',
+          'entregaEfdReinf', 'obrigaEcd', 'responsavelId', 'responsavelNome',
+          'ativo', 'observacoes', 'memberUids', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'razaoSocial', 'cnpj', 'regime', 'temEmpregados', 'temProLabore',
+          'entregaEfdReinf', 'obrigaEcd', 'declaraDms', 'declaraSpedIcms',
+          'responsavelId', 'responsavelNome',
+          'ativo', 'observacoes', 'memberUids', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.razaoSocial is string && data.razaoSocial.size() >= 2 && data.razaoSocial.size() <= 180
+        && data.cnpj is string && data.cnpj.size() >= 11 && data.cnpj.size() <= 18
+        && data.regime in ['simples_nacional', 'lucro_presumido', 'lucro_real', 'indefinido']
+        && data.temEmpregados is bool
+        && data.temProLabore is bool
+        && data.entregaEfdReinf is bool
+        && data.obrigaEcd is bool
+        && (!('declaraDms' in data) || data.declaraDms is bool)
+        && (!('declaraSpedIcms' in data) || data.declaraSpedIcms is bool)
+        && data.responsavelId is string && data.responsavelId.size() >= 1 && data.responsavelId.size() <= 128
+        && data.responsavelNome is string && data.responsavelNome.size() >= 2 && data.responsavelNome.size() <= 120
+        && data.ativo is bool
+        && data.observacoes is string && data.observacoes.size() <= 500
+        && isValidUidList(data.memberUids)
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidObrigacao(data) {
+      return data.keys().hasAll([
+          'clienteId', 'clienteNome', 'clienteCnpj', 'regime', 'competencia',
+          'tipo', 'codigoRegra', 'nome', 'vencimentoOriginal', 'vencimentoAtual',
+          'vencimentoEditadoManual', 'status', 'dataEnvio', 'recibo', 'observacao',
+          'responsavelId', 'responsavelNome', 'alteradoPorUid', 'alteradoPorNome',
+          'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clienteId', 'clienteNome', 'clienteCnpj', 'regime', 'competencia',
+          'tipo', 'codigoRegra', 'nome', 'categoriaAba', 'vencimentoOriginal', 'vencimentoAtual',
+          'vencimentoEditadoManual', 'status', 'dataEnvio', 'recibo', 'observacao',
+          'responsavelId', 'responsavelNome', 'criadoPorUid', 'criadoPorNome', 'criadoEmIso',
+          'concluidoPorUid', 'concluidoPorNome', 'dataConclusao',
+          'alteradoPorUid', 'alteradoPorNome', 'alteradoEmIso',
+          'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.clienteId is string && isValidId(data.clienteId)
+        && data.clienteNome is string && data.clienteNome.size() >= 2 && data.clienteNome.size() <= 180
+        && data.clienteCnpj is string && data.clienteCnpj.size() >= 11 && data.clienteCnpj.size() <= 18
+        && data.regime in ['simples_nacional', 'lucro_presumido', 'lucro_real', 'indefinido']
+        && data.competencia is string && data.competencia.size() >= 4 && data.competencia.size() <= 12
+        && data.tipo in ['recorrente', 'avulsa']
+        && data.codigoRegra is string && data.codigoRegra.size() >= 1 && data.codigoRegra.size() <= 64
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 140
+        && (!('categoriaAba' in data) || data.categoriaAba in [
+          'simples_nacional', 'dms', 'folha_pagamento', 'pis_cofins',
+          'irpj_csll', 'sped_icms', 'efd_contribuicoes', 'outras'
+        ])
+        && data.vencimentoOriginal is string && data.vencimentoOriginal.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.vencimentoAtual is string && data.vencimentoAtual.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.vencimentoEditadoManual is bool
+        && data.status in ['pendente', 'em_andamento', 'enviado', 'dispensado']
+        && data.dataEnvio is string && data.dataEnvio.size() <= 10
+        && (data.dataEnvio == '' || data.dataEnvio.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+        && data.recibo is string && data.recibo.size() <= 120
+        && data.observacao is string && data.observacao.size() <= 600
+        && data.responsavelId is string && data.responsavelId.size() >= 1 && data.responsavelId.size() <= 128
+        && data.responsavelNome is string && data.responsavelNome.size() >= 2 && data.responsavelNome.size() <= 120
+        && (!('criadoPorUid' in data) || (data.criadoPorUid is string && data.criadoPorUid.size() <= 128))
+        && (!('criadoPorNome' in data) || (data.criadoPorNome is string && data.criadoPorNome.size() <= 120))
+        && (!('criadoEmIso' in data) || (data.criadoEmIso is string && data.criadoEmIso.size() <= 32))
+        && (!('concluidoPorUid' in data) || (data.concluidoPorUid is string && data.concluidoPorUid.size() <= 128))
+        && (!('concluidoPorNome' in data) || (data.concluidoPorNome is string && data.concluidoPorNome.size() <= 120))
+        && (!('dataConclusao' in data) || (data.dataConclusao is string && data.dataConclusao.size() <= 32))
+        && data.alteradoPorUid is string && data.alteradoPorUid.size() >= 1 && data.alteradoPorUid.size() <= 128
+        && data.alteradoPorNome is string && data.alteradoPorNome.size() >= 2 && data.alteradoPorNome.size() <= 120
+        && (!('alteradoEmIso' in data) || (data.alteradoEmIso is string && data.alteradoEmIso.size() <= 32))
+        && isValidUidList(data.memberUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumento(data) {
+      return data.keys().hasAll([
+          'obrigacaoId', 'clienteId', 'clienteNome', 'clienteCnpj', 'competencia',
+          'categoriaAba', 'nomeArquivo', 'extensao', 'mimeType', 'tamanhoBytes',
+          'totalPartes', 'enviadoPorUid', 'enviadoPorNome', 'enviadoEmIso',
+          'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'obrigacaoId', 'clienteId', 'clienteNome', 'clienteCnpj', 'competencia',
+          'categoriaAba', 'nomeArquivo', 'extensao', 'mimeType', 'tamanhoBytes',
+          'totalPartes', 'enviadoPorUid', 'enviadoPorNome', 'enviadoEmIso',
+          'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.obrigacaoId is string && isValidId(data.obrigacaoId)
+        && data.clienteId is string && isValidId(data.clienteId)
+        && data.clienteNome is string && data.clienteNome.size() >= 2 && data.clienteNome.size() <= 180
+        && data.clienteCnpj is string && data.clienteCnpj.size() >= 11 && data.clienteCnpj.size() <= 18
+        && data.competencia is string && data.competencia.size() >= 4 && data.competencia.size() <= 12
+        && data.categoriaAba in [
+          'simples_nacional', 'dms', 'folha_pagamento', 'pis_cofins',
+          'irpj_csll', 'sped_icms', 'efd_contribuicoes', 'outras'
+        ]
+        && data.nomeArquivo is string && data.nomeArquivo.size() >= 1 && data.nomeArquivo.size() <= 200
+        && data.extensao in ['pdf', 'jpg', 'jpeg', 'png', 'xml', 'xls', 'xlsx', 'doc', 'docx']
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
+        && data.tamanhoBytes is int && data.tamanhoBytes >= 1 && data.tamanhoBytes <= 5242880
+        && data.totalPartes is int && data.totalPartes >= 1 && data.totalPartes <= 12
+        && data.enviadoPorUid is string && data.enviadoPorUid.size() >= 1 && data.enviadoPorUid.size() <= 128
+        && data.enviadoPorNome is string && data.enviadoPorNome.size() >= 2 && data.enviadoPorNome.size() <= 120
+        && data.enviadoEmIso is string && data.enviadoEmIso.size() >= 10 && data.enviadoEmIso.size() <= 32
+        && isValidUidList(data.memberUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentoChunk(data) {
+      return data.keys().hasAll([
+          'documentoId', 'obrigacaoId', 'parteIndex', 'conteudoBase64', 'memberUids', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'documentoId', 'obrigacaoId', 'parteIndex', 'conteudoBase64', 'memberUids', 'createdAt'
+        ])
+        && data.documentoId is string && isValidId(data.documentoId)
+        && data.obrigacaoId is string && isValidId(data.obrigacaoId)
+        && data.parteIndex is int && data.parteIndex >= 0 && data.parteIndex <= 11
+        && data.conteudoBase64 is string && data.conteudoBase64.size() >= 1 && data.conteudoBase64.size() <= 750000
+        && isValidUidList(data.memberUids)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRegra(data) {
+      return data.keys().hasAll([
+          'codigo', 'nome', 'categoria', 'periodicidade', 'regimes', 'criteriosPerfil',
+          'tipoDia', 'diaReferencia', 'mesesOffset', 'mesFixoEntrega', 'ajusteDiaNaoUtil',
+          'baseLegal', 'ativo', 'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'codigo', 'nome', 'categoria', 'periodicidade', 'regimes', 'criteriosPerfil',
+          'tipoDia', 'diaReferencia', 'mesesOffset', 'mesFixoEntrega', 'ajusteDiaNaoUtil',
+          'baseLegal', 'ativo', 'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.codigo is string && data.codigo.size() >= 2 && data.codigo.size() <= 64
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 140
+        && data.categoria in ['trabalhista', 'federal', 'simples', 'anual']
+        && data.periodicidade in ['mensal', 'trimestral', 'anual', 'decimo_terceiro_1', 'decimo_terceiro_2']
+        && isValidStringList(data.regimes, 5)
+        && isValidStringList(data.criteriosPerfil, 10)
+        && data.tipoDia in ['dia_fixo', 'dia_util_fiscal', 'dia_util_salario_com_sabado', 'ultimo_dia_util']
+        && data.diaReferencia is int && data.diaReferencia >= 0 && data.diaReferencia <= 31
+        && data.mesesOffset is int && data.mesesOffset >= 0 && data.mesesOffset <= 12
+        && data.mesFixoEntrega is int && data.mesFixoEntrega >= 0 && data.mesFixoEntrega <= 12
+        && data.ajusteDiaNaoUtil in ['antecipa', 'posterga', 'mantem']
+        && data.baseLegal is string && data.baseLegal.size() <= 240
+        && data.ativo is bool
+        && isValidUidList(data.memberUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeriado(data) {
+      return data.keys().hasAll(['data', 'nome', 'esfera', 'recorrenteAnual', 'ativo', 'memberUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['data', 'nome', 'esfera', 'recorrenteAnual', 'ativo', 'memberUids', 'createdAt', 'updatedAt'])
+        && data.data is string && data.data.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
+        && data.esfera in ['nacional', 'estadual', 'municipal']
+        && data.recorrenteAnual is bool
+        && data.ativo is bool
+        && isValidUidList(data.memberUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditoria(data) {
+      return data.keys().hasAll(['entidade', 'entidadeId', 'acao', 'resumo', 'autorUid', 'autorNome', 'memberUids', 'createdAt'])
+        && data.keys().hasOnly(['entidade', 'entidadeId', 'acao', 'resumo', 'autorUid', 'autorNome', 'memberUids', 'createdAt'])
+        && data.entidade in ['obrigacao', 'cliente', 'regra', 'feriado', 'equipe', 'backup', 'documento']
+        && data.entidadeId is string && data.entidadeId.size() >= 1 && data.entidadeId.size() <= 128
+        && data.acao is string && data.acao.size() >= 2 && data.acao.size() <= 80
+        && data.resumo is string && data.resumo.size() >= 2 && data.resumo.size() <= 300
+        && data.autorUid is string && data.autorUid == request.auth.uid
+        && data.autorNome is string && data.autorNome.size() >= 2 && data.autorNome.size() <= 120
+        && isValidUidList(data.memberUids)
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    // PII Isolada: apenas o próprio usuário ou administrador
+    match /members/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || request.auth.uid in resource.data.adminUids);
+      allow create: if isValidId(uid)
+        && isSignedIn()
+        && request.auth.uid == uid
+        && isValidMemberPrivate(incoming(), uid)
+        && incoming().email == request.auth.token.email.lower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/staff_directory/$(uid))
+        && (
+          (isBootstrapAdmin() && incoming().papel == 'admin' && incoming().ativo == true)
+          || (hasValidInviteFor(incoming().papel) && incoming().ativo == true)
+        );
+      allow update: if isValidId(uid)
+        && isSignedIn()
+        && isValidMemberPrivate(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Diretório operacional sem PII (e-mail omitido)
+    match /staff_directory/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isActiveMember() || isBootstrapAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || request.auth.uid in resource.data.memberUids);
+      allow create: if isValidId(uid)
+        && isSignedIn()
+        && request.auth.uid == uid
+        && isValidStaffDirectory(incoming(), uid)
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/members/$(uid))
+        && (
+          (isBootstrapAdmin() && incoming().papel == 'admin' && incoming().ativo == true)
+          || (hasValidInviteFor(incoming().papel) && incoming().ativo == true)
+        );
+      allow update: if isValidId(uid)
+        && isSignedIn()
+        && isValidStaffDirectory(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Convites do escritório (somente Admin gerencia; convidado lê o próprio)
+    match /office_invites/{inviteKey} {
+      allow get: if isValidId(inviteKey) && isSignedIn()
+        && (isAdmin() || (inviteKey == emailKey(request.auth.token.email)));
+      allow list: if isSignedIn() && request.auth.uid in resource.data.adminUids;
+      allow create: if isValidId(inviteKey)
+        && isAdmin()
+        && isValidOfficeInvite(incoming())
+        && inviteKey == emailKey(incoming().email)
+        && incoming().createdBy == request.auth.uid
+        && request.auth.uid in incoming().adminUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteKey)
+        && isAdmin()
+        && isValidOfficeInvite(incoming())
+        && incoming().email == existing().email
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(inviteKey) && isAdmin();
+    }
+
+    // Clientes
+    match /clientes/{clienteId} {
+      allow get: if isValidId(clienteId) && (isBootstrapAdmin() || isActiveMember());
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isValidId(clienteId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidCliente(incoming())
+        && incoming().createdBy == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(clienteId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidCliente(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'razaoSocial', 'cnpj', 'regime', 'temEmpregados', 'temProLabore',
+            'entregaEfdReinf', 'obrigaEcd', 'declaraDms', 'declaraSpedIcms',
+            'responsavelId', 'responsavelNome', 'ativo', 'observacoes', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(clienteId) && isAdmin();
+    }
+
+    // Obrigações e Tarefas Avulsas (qualquer usuário autorizado do escritório pode atualizar status e rastreabilidade)
+    match /obrigacoes/{obrigacaoId} {
+      allow get: if isValidId(obrigacaoId) && (isBootstrapAdmin() || isActiveMember());
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isValidId(obrigacaoId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidObrigacao(incoming())
+        && incoming().alteradoPorUid == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/clientes/$(incoming().clienteId));
+      allow update: if isValidId(obrigacaoId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidObrigacao(incoming())
+        && incoming().clienteId == existing().clienteId
+        && incoming().tipo == existing().tipo
+        && incoming().codigoRegra == existing().codigoRegra
+        && incoming().vencimentoOriginal == existing().vencimentoOriginal
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().alteradoPorUid == request.auth.uid
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'dataEnvio', 'recibo', 'observacao', 'categoriaAba',
+            'vencimentoAtual', 'vencimentoEditadoManual',
+            'responsavelId', 'responsavelNome',
+            'concluidoPorUid', 'concluidoPorNome', 'dataConclusao',
+            'alteradoPorUid', 'alteradoPorNome', 'alteradoEmIso', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(obrigacaoId) && isAdmin();
+    }
+
+    // Metadados de Documentos anexados às obrigações
+    match /obrigacao_documentos/{docId} {
+      allow get: if isValidId(docId) && (isBootstrapAdmin() || isActiveMember());
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isValidId(docId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidDocumento(incoming())
+        && incoming().enviadoPorUid == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/obrigacoes/$(incoming().obrigacaoId));
+      allow update: if isValidId(docId)
+        && isAdmin()
+        && isValidDocumento(incoming())
+        && incoming().clienteId == existing().clienteId
+        && incoming().enviadoPorUid == existing().enviadoPorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/obrigacoes/$(incoming().obrigacaoId))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['obrigacaoId', 'memberUids', 'updatedAt']);
+      allow delete: if isValidId(docId) && (isBootstrapAdmin() || isActiveMember());
+    }
+
+    // Partes (chunks base64) dos Documentos anexados
+    match /obrigacao_documento_chunks/{chunkId} {
+      allow get: if isValidId(chunkId) && (isBootstrapAdmin() || isActiveMember());
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isValidId(chunkId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidDocumentoChunk(incoming())
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/obrigacao_documentos/$(incoming().documentoId));
+      allow update: if isValidId(chunkId)
+        && isAdmin()
+        && isValidDocumentoChunk(incoming())
+        && incoming().documentoId == existing().documentoId
+        && incoming().parteIndex == existing().parteIndex
+        && incoming().conteudoBase64 == existing().conteudoBase64
+        && incoming().createdAt == existing().createdAt
+        && exists(/databases/$(database)/documents/obrigacoes/$(incoming().obrigacaoId))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['obrigacaoId', 'memberUids']);
+      allow delete: if isValidId(chunkId) && (isBootstrapAdmin() || isActiveMember());
+    }
+
+    // Regras editáveis de obrigações
+    match /regras_obrigacoes/{regraId} {
+      allow get: if isValidId(regraId) && (isBootstrapAdmin() || isActiveMember());
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isValidId(regraId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidRegra(incoming())
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(regraId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidRegra(incoming())
+        && incoming().codigo == existing().codigo
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'nome', 'tipoDia', 'diaReferencia', 'mesesOffset',
+            'mesFixoEntrega', 'ajusteDiaNaoUtil', 'baseLegal', 'ativo', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(regraId) && isAdmin();
+    }
+
+    // Feriados editáveis
+    match /feriados/{feriadoId} {
+      allow get: if isValidId(feriadoId) && (isBootstrapAdmin() || isActiveMember());
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isValidId(feriadoId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidFeriado(incoming())
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(feriadoId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidFeriado(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly(['data', 'nome', 'esfera', 'recorrenteAnual', 'ativo', 'updatedAt'])
+        );
+      allow delete: if isValidId(feriadoId) && isAdmin();
+    }
+
+    // Auditoria imutável (LGPD)
+    match /auditoria/{logId} {
+      allow get: if isValidId(logId) && (isBootstrapAdmin() || isActiveMember());
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isValidId(logId)
+        && (isBootstrapAdmin() || isActiveMember())
+        && isValidAuditoria(incoming())
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
