@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Briefcase,
   Building2,
   Calculator,
@@ -11,7 +12,6 @@ import {
   Landmark,
   Layers,
   LayoutDashboard,
-  LogOut,
   Menu,
   Receipt,
   Shield,
@@ -20,7 +20,6 @@ import {
   X,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LoginGate } from './components/LoginGate';
 import { PainelObrigacoes } from './components/PainelObrigacoes';
 import { GerarCompetencia } from './components/GerarCompetencia';
 import { ClientesView } from './components/ClientesView';
@@ -38,21 +37,14 @@ import {
 } from './lib/fiscalEngine';
 import { REGRAS_PADRAO } from './lib/defaultRules';
 import {
-  SESSION_EXPIRED_EVENT_NAME,
   SYNC_EVENT_NAME,
   carregarBootstrapDados,
-  encerrarSessao,
   excluirObrigacoesDasLegadas,
   inicializarRegrasEFeriadosPadrao,
   limparObrigacoesDmsNaoCadastradas,
-  loginComEmailSenha,
   obterConfigAuth,
-  registrarConvidadoLocal,
-  reivindicarAdminLocal,
   sincronizarAcessoEquipe,
   sincronizarRegrasPadraoFaltantes,
-  type AuthAttemptResult,
-  type AuthMode,
 } from './services/firestoreService';
 import type {
   AuditoriaLog,
@@ -91,15 +83,18 @@ function isCategoriaTab(aba: AbaAtiva): aba is CategoriaTabId {
   return (CATEGORIA_IDS as string[]).includes(aba);
 }
 
+const DEFAULT_PUBLIC_MEMBER: MemberPrivate = {
+  uid: 'public_workspace',
+  email: 'amalialuluiza@gmail.com',
+  nome: 'Escritório Contábil',
+  papel: 'admin',
+  ativo: true,
+  adminUids: ['public_workspace'],
+};
+
 function AppContent() {
-  const [authMode, setAuthMode] = useState<AuthMode>('supabase');
-  const [needsFirstRunClaim, setNeedsFirstRunClaim] = useState(false);
-  const [attemptEmail, setAttemptEmail] = useState<string | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [submittingAuth, setSubmittingAuth] = useState(false);
-  const [gateMode, setGateMode] = useState<'unauthenticated' | 'checking' | 'unauthorized' | 'inactive' | 'ready'>('checking');
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [currentMember, setCurrentMember] = useState<MemberPrivate | null>(null);
+  const [currentMember, setCurrentMember] = useState<MemberPrivate>(DEFAULT_PUBLIC_MEMBER);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   const [aba, setAba] = useState<AbaAtiva>('painel');
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -124,65 +119,33 @@ function AppContent() {
   const cleanedDasObligRef = useRef(false);
   const cleaningDmsInFlightRef = useRef(false);
   const syncingAccessInFlightRef = useRef(false);
+  const bootstrapInFlightRef = useRef(false);
   const bootstrapSeqRef = useRef(0);
-
-  const resetWorkspaceState = useCallback(() => {
-    setCurrentMember(null);
-    setStaff([]);
-    setInvites([]);
-    setClientes([]);
-    setObrigacoes([]);
-    setDocumentos([]);
-    setRegras([]);
-    setFeriados([]);
-    setAuditoria([]);
-    setRegrasCarregadas(false);
-    seededRef.current = false;
-    syncedMissingRulesRef.current = false;
-    cleanedDasObligRef.current = false;
-    bootstrapSeqRef.current += 1;
-  }, []);
-
-  const refreshAuthConfig = useCallback(async () => {
-    try {
-      const cfg = await obterConfigAuth();
-      setAuthMode(cfg.authMode);
-      setNeedsFirstRunClaim(cfg.needsFirstRunClaim);
-    } catch (err) {
-      console.error('Falha ao obter configuração de autenticação:', err);
-    }
-  }, []);
 
   useEffect(() => {
     let active = true;
-    (async () => {
-      await refreshAuthConfig();
-      if (!active) return;
-      setGateMode('unauthenticated');
-      setAuthReady(true);
-    })();
-
-    const handleSessionExpired = () => {
-      encerrarSessao();
-      resetWorkspaceState();
-      setGateMode('unauthenticated');
-      setAuthError('Sessão expirada. Entre novamente com seu e-mail e senha.');
-      refreshAuthConfig();
-    };
-
-    window.addEventListener(SESSION_EXPIRED_EVENT_NAME, handleSessionExpired);
+    obterConfigAuth()
+      .then((cfg) => {
+        if (active && cfg?.member) {
+          setCurrentMember(cfg.member);
+        }
+      })
+      .catch(() => {
+        // Fallback already populated in DEFAULT_PUBLIC_MEMBER
+      });
     return () => {
       active = false;
-      window.removeEventListener(SESSION_EXPIRED_EVENT_NAME, handleSessionExpired);
     };
-  }, [refreshAuthConfig, resetWorkspaceState]);
+  }, []);
 
   const carregarWorkspace = useCallback(async () => {
-    if (!authReady || gateMode !== 'ready' || !currentMember) return;
+    if (bootstrapInFlightRef.current) return;
+    bootstrapInFlightRef.current = true;
     const seq = ++bootstrapSeqRef.current;
     try {
       const data = await carregarBootstrapDados();
       if (seq !== bootstrapSeqRef.current) return;
+      setWorkspaceError(null);
       setStaff(data.staff);
       setInvites(data.invites);
       setClientes(data.clientes);
@@ -193,13 +156,20 @@ function AppContent() {
       setAuditoria(data.auditoria);
       setRegrasCarregadas(true);
     } catch (err) {
-      console.error('Falha ao carregar dados do escritório:', err);
+      console.warn('Falha ao carregar dados do escritório:', err);
+      if (seq === bootstrapSeqRef.current) {
+        setWorkspaceError(
+          err instanceof Error
+            ? err.message
+            : 'Falha ao carregar os dados do escritório.'
+        );
+      }
+    } finally {
+      bootstrapInFlightRef.current = false;
     }
-  }, [authReady, gateMode, currentMember]);
+  }, []);
 
   useEffect(() => {
-    if (!authReady || gateMode !== 'ready' || !currentMember) return;
-
     carregarWorkspace();
 
     const handleSync = () => {
@@ -224,19 +194,18 @@ function AppContent() {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       window.clearInterval(intervalId);
     };
-  }, [authReady, gateMode, currentMember, carregarWorkspace]);
+  }, [carregarWorkspace]);
 
   const memberUids = useMemo(() => {
     const active = staff.filter((s) => s.ativo).map((s) => s.uid);
-    if (currentMember) active.push(currentMember.uid);
+    active.push(currentMember.uid);
     return Array.from(new Set(active)).slice(0, 10);
   }, [staff, currentMember]);
 
-  // Seed inicial automático das regras da RFB e feriados nacionais na primeira abertura pelo Admin
+  // Seed inicial automático das regras da RFB e feriados nacionais na primeira abertura
   useEffect(() => {
     if (
-      gateMode === 'ready' &&
-      currentMember?.papel === 'admin' &&
+      currentMember.papel === 'admin' &&
       regrasCarregadas &&
       regras.length === 0 &&
       !seededRef.current
@@ -249,13 +218,11 @@ function AppContent() {
         }
       );
     }
-  }, [gateMode, currentMember, regrasCarregadas, regras.length, memberUids]);
+  }, [currentMember, regrasCarregadas, regras.length, memberUids]);
 
   // Sincroniza regras padrão (unificação PGDAS-D/DAS, Lucro Real, DMS, SPED ICMS) em bases existentes
   useEffect(() => {
     if (
-      gateMode === 'ready' &&
-      currentMember &&
       regrasCarregadas &&
       regras.length > 0 &&
       !syncedMissingRulesRef.current
@@ -306,13 +273,12 @@ function AppContent() {
         console.error('Falha ao sincronizar regras padrão:', err);
       });
     }
-  }, [gateMode, currentMember, regrasCarregadas, regras, memberUids]);
+  }, [currentMember, regrasCarregadas, regras, memberUids]);
 
   // Exclui automaticamente obrigações legadas "DAS (Guia Simples Nacional)" preservando anexos no PGDAS-D / DAS
   useEffect(() => {
     if (
-      gateMode !== 'ready' ||
-      currentMember?.papel !== 'admin' ||
+      currentMember.papel !== 'admin' ||
       cleanedDasObligRef.current ||
       obrigacoes.length === 0
     ) {
@@ -332,13 +298,12 @@ function AppContent() {
       cleanedDasObligRef.current = false;
       console.error('Falha ao excluir obrigações DAS legadas:', err);
     });
-  }, [gateMode, currentMember, clientes, obrigacoes, documentos, memberUids]);
+  }, [currentMember, clientes, obrigacoes, documentos, memberUids]);
 
   // Remove ou dispensa automaticamente obrigações DMS vinculadas a clientes que não declaram DMS
   useEffect(() => {
     if (
-      gateMode !== 'ready' ||
-      currentMember?.papel !== 'admin' ||
+      currentMember.papel !== 'admin' ||
       cleaningDmsInFlightRef.current ||
       clientes.length === 0 ||
       obrigacoes.length === 0
@@ -379,7 +344,7 @@ function AppContent() {
       .finally(() => {
         cleaningDmsInFlightRef.current = false;
       });
-  }, [gateMode, currentMember, clientes, obrigacoes, documentos, memberUids]);
+  }, [currentMember, clientes, obrigacoes, documentos, memberUids]);
 
   // Se Admin detectar colega recém-ativado fora dos memberUids, sincroniza automaticamente
   const precisaSincronizar = useMemo(() => {
@@ -440,76 +405,6 @@ function AppContent() {
     return counts;
   }, [obrigacoes, clientes]);
 
-  const aplicarResultadoAuth = (email: string, res: AuthAttemptResult) => {
-    setAttemptEmail(email.trim().toLowerCase());
-    if (res.status === 'autorizado' && res.member) {
-      setCurrentMember(res.member);
-      setNeedsFirstRunClaim(false);
-      setGateMode('ready');
-      setAuthError(null);
-    } else if (res.status === 'nao_autorizado') {
-      setCurrentMember(null);
-      setGateMode('unauthorized');
-      setAuthError(res.error || null);
-    } else if (res.status === 'inativo') {
-      setCurrentMember(null);
-      setGateMode('inactive');
-      setAuthError(res.error || null);
-    } else {
-      setCurrentMember(null);
-      setGateMode('unauthenticated');
-      setAuthError(res.error || 'Não foi possível validar e-mail e senha.');
-    }
-  };
-
-  const handleLogin = async (email: string, password: string) => {
-    setAuthError(null);
-    setSubmittingAuth(true);
-    try {
-      const res = await loginComEmailSenha(email, password);
-      aplicarResultadoAuth(email, res);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Falha na autenticação.');
-    } finally {
-      setSubmittingAuth(false);
-    }
-  };
-
-  const handleClaimAdmin = async (email: string, nome: string, password: string) => {
-    setAuthError(null);
-    setSubmittingAuth(true);
-    try {
-      const res = await reivindicarAdminLocal(email, nome, password);
-      aplicarResultadoAuth(email, res);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Falha ao configurar administrador.');
-    } finally {
-      setSubmittingAuth(false);
-    }
-  };
-
-  const handleRegisterInvited = async (email: string, password: string) => {
-    setAuthError(null);
-    setSubmittingAuth(true);
-    try {
-      const res = await registrarConvidadoLocal(email, password);
-      aplicarResultadoAuth(email, res);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Falha ao ativar convite.');
-    } finally {
-      setSubmittingAuth(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    encerrarSessao();
-    resetWorkspaceState();
-    setAttemptEmail(null);
-    setAuthError(null);
-    setGateMode('unauthenticated');
-    await refreshAuthConfig();
-  };
-
   const abrirFichaCliente = (clienteId: string) => {
     setClienteFocoId(clienteId);
     setAba('clientes');
@@ -536,23 +431,6 @@ function AppContent() {
     setFiltroCompetenciaGlobal(competencia);
     setFiltroClienteGlobal('todos');
   };
-
-  if (gateMode !== 'ready' || !currentMember) {
-    return (
-      <LoginGate
-        mode={gateMode === 'ready' ? 'checking' : gateMode}
-        authMode={authMode}
-        needsFirstRunClaim={needsFirstRunClaim}
-        attemptEmail={attemptEmail}
-        errorMsg={authError}
-        submitting={submittingAuth}
-        onLogin={handleLogin}
-        onClaimAdmin={handleClaimAdmin}
-        onRegisterInvited={handleRegisterInvited}
-        onLogout={handleLogout}
-      />
-    );
-  }
 
   const navItems: Array<{ id: AbaAtiva; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'painel', label: 'Painel de Prazos', icon: LayoutDashboard },
@@ -769,24 +647,30 @@ function AppContent() {
           </div>
 
           <div className="flex items-center gap-4 shrink-0">
-            <div className="hidden sm:block text-right">
+            <div className="text-right">
               <div className="text-xs font-semibold text-slate-900">{currentMember.nome}</div>
-              <div className="text-[11px] text-slate-500">
-                {currentMember.papel === 'admin' ? 'Administrador' : 'Colaborador'}
-              </div>
+              <div className="text-[11px] text-slate-500">Acesso público direto</div>
             </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sair
-            </button>
           </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {workspaceError && (
+            <div className="mb-6 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+              <div className="flex-1">
+                <div className="font-semibold">Não foi possível carregar os dados do escritório</div>
+                <div className="mt-0.5">{workspaceError}</div>
+              </div>
+              <button
+                type="button"
+                onClick={carregarWorkspace}
+                className="px-2.5 py-1 text-xs font-medium bg-white border border-red-200 rounded text-red-800 hover:bg-red-100 cursor-pointer shrink-0"
+              >
+                Tentar novamente
+              </button>
+            </div>
+          )}
           {aba === 'painel' && (
             <PainelObrigacoes
               obrigacoes={obrigacoes}

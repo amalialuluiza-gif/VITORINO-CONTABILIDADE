@@ -1,9 +1,3 @@
-import {
-  clearSessionTokens,
-  getAccessToken,
-  getRefreshToken,
-  setSessionTokens,
-} from '../lib/authSession';
 import type { PlanoSaneamentoTributario } from '../lib/fiscalEngine';
 import type {
   AuditoriaLog,
@@ -20,19 +14,22 @@ import type {
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'amalialuluiza@gmail.com';
 export const SYNC_EVENT_NAME = 'contabilprazo:sync';
-export const SESSION_EXPIRED_EVENT_NAME = 'contabilprazo:session-expired';
 
-export type AuthMode = 'supabase' | 'local';
+export type AuthMode = 'public' | 'supabase' | 'local' | 'unconfigured';
 
 export interface AuthConfig {
   authMode: AuthMode;
   needsFirstRunClaim: boolean;
+  member?: MemberPrivate;
 }
 
-export interface AuthAttemptResult {
-  status: 'autorizado' | 'nao_autorizado' | 'inativo' | 'convite_pendente' | 'erro';
-  member?: MemberPrivate;
-  error?: string;
+const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '')
+  .trim()
+  .replace(/\/+$/, '');
+
+function buildApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  return API_BASE ? `${API_BASE}${path}` : path;
 }
 
 export function gerarEmailKey(email: string): string {
@@ -53,86 +50,82 @@ export function notifyWorkspaceSync(): void {
   }
 }
 
-function notifySessionExpired(): void {
-  clearSessionTokens();
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT_NAME));
-  }
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+
+function isNetworkFailureError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === 'TypeError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed')
+  );
 }
 
-let refreshInFlight: Promise<string | null> | null = null;
-
-async function tryRefreshAccessToken(): Promise<string | null> {
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) return null;
-
-  if (!refreshInFlight) {
-    refreshInFlight = (async () => {
-      try {
-        const res = await fetch('/api/auth/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken }),
-        });
-        if (!res.ok) return null;
-        const data = (await res.json()) as { accessToken?: string; refreshToken?: string | null };
-        if (!data?.accessToken) return null;
-        setSessionTokens(data.accessToken, data.refreshToken ?? refreshToken);
-        return data.accessToken;
-      } catch {
-        return null;
-      } finally {
-        refreshInFlight = null;
-      }
-    })();
-  }
-
-  return refreshInFlight;
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function apiFetch<T>(
   url: string,
-  options: RequestInit = {},
-  _retried = false
+  options: RequestInit = {}
 ): Promise<T> {
-  const token = getAccessToken();
-  if (!token) {
-    notifySessionExpired();
-    throw new Error('Sessão não autenticada. Entre com e-mail e senha.');
-  }
+  const method = (options.method || 'GET').toUpperCase();
+  const isIdempotentGet = method === 'GET' || method === 'HEAD';
+  const maxAttempts = isIdempotentGet ? 4 : 2;
+  const retryDelays = [500, 1000, 1500];
 
   const headers = new Headers(options.headers || {});
-  headers.set('Authorization', `Bearer ${token}`);
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
-
-  if (response.status === 401 && !_retried) {
-    const newToken = await tryRefreshAccessToken();
-    if (newToken) {
-      return apiFetch<T>(url, options, true);
-    }
-    notifySessionExpired();
-    throw new Error('Sessão expirada. Entre novamente.');
-  }
-
-  if (!response.ok) {
-    let errorMessage = `Erro na requisição (${response.status}).`;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      const payload = (await response.json()) as { error?: string };
-      if (payload?.error) errorMessage = payload.error;
-    } catch {
-      // ignore non-JSON error bodies
+      const response = await fetch(buildApiUrl(url), {
+        ...options,
+        headers,
+      });
+
+      if (RETRYABLE_STATUS.has(response.status) && attempt < maxAttempts - 1) {
+        await waitMs(retryDelays[attempt] ?? 1000);
+        continue;
+      }
+
+      if (!response.ok) {
+        let errorMessage = `Erro na requisição (${response.status}).`;
+        try {
+          const payload = (await response.json()) as { error?: string };
+          if (payload?.error) errorMessage = payload.error;
+        } catch {
+          // ignore non-JSON error bodies
+        }
+        throw new Error(errorMessage);
+      }
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        throw new Error('Resposta inesperada do servidor ao carregar os dados.');
+      }
+
+      return (await response.json()) as T;
+    } catch (err) {
+      if (isNetworkFailureError(err)) {
+        if (attempt < maxAttempts - 1) {
+          await waitMs(retryDelays[attempt] ?? 1000);
+          continue;
+        }
+        throw new Error(
+          'Não foi possível conectar ao servidor do escritório. Verifique sua conexão e tente novamente.'
+        );
+      }
+      throw err;
     }
-    throw new Error(errorMessage);
   }
 
-  return (await response.json()) as T;
+  throw new Error('Não foi possível conectar ao servidor do escritório.');
 }
 
 export interface BootstrapWorkspaceData {
@@ -147,82 +140,7 @@ export interface BootstrapWorkspaceData {
 }
 
 export async function obterConfigAuth(): Promise<AuthConfig> {
-  const response = await fetch('/api/auth/config');
-  if (!response.ok) {
-    throw new Error('Falha ao consultar configuração de autenticação.');
-  }
-  return (await response.json()) as AuthConfig;
-}
-
-async function postAuthEndpoint(
-  endpoint: string,
-  body: Record<string, unknown>
-): Promise<AuthAttemptResult> {
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-
-  let data: {
-    status?: 'autorizado' | 'nao_autorizado' | 'inativo' | 'convite_pendente';
-    accessToken?: string;
-    refreshToken?: string | null;
-    member?: MemberPrivate;
-    error?: string;
-  } = {};
-
-  try {
-    data = await response.json();
-  } catch {
-    // ignore non-JSON payload
-  }
-
-  if (response.ok && data.status === 'autorizado' && data.accessToken && data.member) {
-    setSessionTokens(data.accessToken, data.refreshToken || null);
-    return {
-      status: 'autorizado',
-      member: data.member,
-    };
-  }
-
-  if (data.status === 'nao_autorizado' || data.status === 'inativo' || data.status === 'convite_pendente') {
-    return {
-      status: data.status,
-      error: data.error,
-    };
-  }
-
-  return {
-    status: 'erro',
-    error: data.error || 'Não foi possível concluir a autenticação.',
-  };
-}
-
-export async function loginComEmailSenha(
-  email: string,
-  password: string
-): Promise<AuthAttemptResult> {
-  return postAuthEndpoint('/api/auth/login', { email, password });
-}
-
-export async function reivindicarAdminLocal(
-  email: string,
-  nome: string,
-  password: string
-): Promise<AuthAttemptResult> {
-  return postAuthEndpoint('/api/auth/claim-admin', { email, nome, password });
-}
-
-export async function registrarConvidadoLocal(
-  email: string,
-  password: string
-): Promise<AuthAttemptResult> {
-  return postAuthEndpoint('/api/auth/register-invited', { email, password });
-}
-
-export function encerrarSessao(): void {
-  clearSessionTokens();
+  return apiFetch<AuthConfig>('/api/auth/config');
 }
 
 export async function carregarBootstrapDados(): Promise<BootstrapWorkspaceData> {

@@ -1,4 +1,4 @@
-import { getSupabaseAdmin } from '../lib/supabase-admin.ts';
+import { getSupabaseAdmin, getSupabaseServiceRoleKey } from '../lib/supabase-admin.ts';
 import { FERIADOS_PADRAO, REGRAS_PADRAO } from '../lib/defaultRules.ts';
 import {
   agoraIsoSaoPaulo,
@@ -139,6 +139,8 @@ export async function verificarOuProvisionarUsuarioSupabase(params: {
       .trim()
       .slice(0, 120);
 
+    const hasServiceRole = Boolean(getSupabaseServiceRoleKey());
+
     if (isBootstrap) {
       papel = 'admin';
     } else {
@@ -152,12 +154,17 @@ export async function verificarOuProvisionarUsuarioSupabase(params: {
       if (invite && invite.ativo && String(invite.email).toLowerCase() === emailLower) {
         papel = invite.papel as PapelUsuario;
         nomePadrao = invite.nome || nomePadrao;
-      } else {
+      } else if (hasServiceRole) {
         const { count, error: countErr } = await supabase
           .from('members')
           .select('id', { count: 'exact', head: true });
         if (countErr) throw countErr;
         if ((count ?? 0) === 0) {
+          papel = 'admin';
+        }
+      } else {
+        const { data: emptyFlag, error: rpcErr } = await supabase.rpc('is_members_empty');
+        if (!rpcErr && emptyFlag === true) {
           papel = 'admin';
         }
       }
@@ -168,7 +175,7 @@ export async function verificarOuProvisionarUsuarioSupabase(params: {
     }
 
     let supabaseUserId = toUuidOrNull(params.uid);
-    if (!supabaseUserId) {
+    if (!supabaseUserId && hasServiceRole) {
       const { data: listData } = await supabase.auth.admin.listUsers({
         page: 1,
         perPage: 1000,
@@ -191,29 +198,50 @@ export async function verificarOuProvisionarUsuarioSupabase(params: {
       }
     }
 
+    if (!supabaseUserId) {
+      throw new Error('Identificador UUID inválido para usuário do Supabase.');
+    }
+
     const finalNome = safeName(nomePadrao);
-    const { error: upsertErr } = await supabase.from('members').upsert(
-      {
+    if (hasServiceRole) {
+      const { error: upsertErr } = await supabase.from('members').upsert(
+        {
+          id: supabaseUserId,
+          email: emailLower,
+          nome: finalNome,
+          papel,
+          ativo: true,
+        },
+        { onConflict: 'id' }
+      );
+      if (upsertErr) throw upsertErr;
+
+      const { error: staffErr } = await supabase.from('staff_directory').upsert(
+        {
+          id: supabaseUserId,
+          nome: finalNome,
+          papel,
+          ativo: true,
+        },
+        { onConflict: 'id' }
+      );
+      if (staffErr) throw staffErr;
+    } else {
+      // Com ANON_KEY + JWT do usuário, INSERT respeita a RLS e trg_members_sync_staff preenche staff_directory
+      const { error: insErr } = await supabase.from('members').insert({
         id: supabaseUserId,
         email: emailLower,
         nome: finalNome,
         papel,
         ativo: true,
-      },
-      { onConflict: 'id' }
-    );
-    if (upsertErr) throw upsertErr;
-
-    const { error: staffErr } = await supabase.from('staff_directory').upsert(
-      {
-        id: supabaseUserId,
-        nome: finalNome,
-        papel,
-        ativo: true,
-      },
-      { onConflict: 'id' }
-    );
-    if (staffErr) throw staffErr;
+      });
+      if (insErr) {
+        if (insErr.code === '42501') {
+          return { status: 'nao_autorizado' };
+        }
+        throw insErr;
+      }
+    }
 
     return {
       status: 'autorizado',

@@ -1,18 +1,31 @@
-import 'dotenv/config';
+import fs from 'node:fs';
 import path from 'node:path';
+import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
+
+const envLocalPath = path.resolve(process.cwd(), '.env.local');
+if (fs.existsSync(envLocalPath)) {
+  dotenv.config({ path: envLocalPath });
+}
+dotenv.config();
+
 import {
+  PUBLIC_WORKSPACE_MEMBER,
   requireActiveMember,
   requireAdmin,
   requireAuth,
   type AuthRequest,
 } from './src/middleware/auth.ts';
-import { createSupabaseAuthClient, isSupabaseAuthConfigured } from './src/lib/supabase-admin.ts';
+import {
+  createSupabaseAuthClient,
+  isCloudSqlConfigured,
+  isSupabaseAuthConfigured,
+  runWithSupabaseUserToken,
+} from './src/lib/supabase-admin.ts';
 import { signLocalSessionToken } from './src/lib/passwordAuth.ts';
 import {
   claimLocalAdminRepo,
   loginLocalWithPasswordRepo,
-  needsLocalAdminClaimRepo,
   registerInvitedLocalRepo,
 } from './src/db/repository.ts';
 import {
@@ -75,6 +88,44 @@ function isValidEmailInput(email: unknown): email is string {
   return trimmed.length >= 5 && trimmed.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
 }
 
+function formatSupabaseAuthErrorMessage(rawMessage: string | undefined): {
+  status: number;
+  message: string;
+} {
+  const lower = (rawMessage || '').toLowerCase();
+  if (lower.includes('email not confirmed')) {
+    return {
+      status: 401,
+      message:
+        'E-mail ainda não confirmado no Supabase. Confirme o usuário no painel Authentication do Supabase antes de entrar.',
+    };
+  }
+  if (lower.includes('invalid login credentials')) {
+    return {
+      status: 401,
+      message: 'E-mail ou senha inválidos no Supabase.',
+    };
+  }
+  if (lower.includes('invalid api key') || lower.includes('apikey')) {
+    return {
+      status: 502,
+      message: 'Chave do Supabase inválida. Verifique SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY.',
+    };
+  }
+  if (lower.includes('fetch failed') || lower.includes('enotfound') || lower.includes('econnrefused')) {
+    return {
+      status: 502,
+      message: 'Não foi possível conectar ao servidor do Supabase. Verifique SUPABASE_URL.',
+    };
+  }
+  return {
+    status: 401,
+    message: rawMessage
+      ? `Não foi possível autenticar no Supabase: ${rawMessage}`
+      : 'E-mail ou senha inválidos no Supabase.',
+  };
+}
+
 async function startServer() {
   const app = express();
 
@@ -91,24 +142,13 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Configuração pública do método de autenticação (Supabase Auth ou fallback PostgreSQL)
-  app.get('/api/auth/config', async (_req, res) => {
-    try {
-      if (isSupabaseAuthConfigured()) {
-        return res.json({
-          authMode: 'supabase',
-          needsFirstRunClaim: false,
-        });
-      }
-      const needsFirstRunClaim = await needsLocalAdminClaimRepo();
-      return res.json({
-        authMode: 'local',
-        needsFirstRunClaim,
-      });
-    } catch (error) {
-      console.error('Error in GET /api/auth/config:', error);
-      return res.status(500).json({ error: 'Falha ao consultar configuração de acesso.' });
-    }
+  // Acesso público direto sem necessidade de autenticação
+  app.get('/api/auth/config', (_req, res) => {
+    return res.json({
+      authMode: 'public',
+      needsFirstRunClaim: false,
+      member: PUBLIC_WORKSPACE_MEMBER,
+    });
   });
 
   // Login com e-mail e senha (Supabase Auth prioritário ou fallback PostgreSQL integrado)
@@ -128,17 +168,21 @@ async function startServer() {
         });
 
         if (error || !data?.user || !data?.session?.access_token) {
-          return res.status(401).json({ error: 'E-mail ou senha inválidos no Supabase.' });
+          const mapped = formatSupabaseAuthErrorMessage(error?.message);
+          return res.status(mapped.status).json({ error: mapped.message });
         }
 
-        const result = await verificarOuProvisionarUsuarioRepo({
-          uid: data.user.id,
-          email: data.user.email || emailLower,
-          displayName:
-            typeof data.user.user_metadata?.full_name === 'string'
-              ? data.user.user_metadata.full_name
-              : undefined,
-        });
+        const accessToken = data.session.access_token;
+        const result = await runWithSupabaseUserToken(accessToken, () =>
+          verificarOuProvisionarUsuarioRepo({
+            uid: data.user.id,
+            email: data.user.email || emailLower,
+            displayName:
+              typeof data.user.user_metadata?.full_name === 'string'
+                ? data.user.user_metadata.full_name
+                : undefined,
+          })
+        );
 
         if (result.status === 'nao_autorizado') {
           return res.status(403).json({
@@ -155,9 +199,16 @@ async function startServer() {
 
         return res.json({
           status: 'autorizado',
-          accessToken: data.session.access_token,
+          accessToken,
           refreshToken: data.session.refresh_token || null,
           member: result.member,
+        });
+      }
+
+      if (!isCloudSqlConfigured()) {
+        return res.status(503).json({
+          error:
+            'Supabase não configurado neste servidor. Defina SUPABASE_URL e SUPABASE_ANON_KEY nas variáveis de ambiente.',
         });
       }
 
@@ -193,6 +244,18 @@ async function startServer() {
         member: localResult.member,
       });
     } catch (error) {
+      const msg = error instanceof Error ? error.message : '';
+      const causeMsg =
+        error instanceof Error && error.cause && typeof (error.cause as { message?: string }).message === 'string'
+          ? (error.cause as { message: string }).message
+          : '';
+      const combined = `${msg} ${causeMsg}`.toLowerCase();
+      if (combined.includes('does not exist') || combined.includes('pgrst205') || combined.includes('42p01')) {
+        return res.status(500).json({
+          error:
+            'As tabelas do banco ainda não foram criadas no Supabase. Execute as migrations da pasta supabase/migrations no SQL Editor.',
+        });
+      }
       console.error('Error in POST /api/auth/login:', error);
       return res.status(500).json({ error: 'Falha ao autenticar usuário.' });
     }
@@ -203,6 +266,9 @@ async function startServer() {
     try {
       if (isSupabaseAuthConfigured()) {
         return res.status(403).json({ error: 'A autenticação é gerenciada diretamente pelo Supabase Auth.' });
+      }
+      if (!isCloudSqlConfigured()) {
+        return res.status(503).json({ error: 'Banco de dados não configurado neste servidor.' });
       }
       const { email, nome, password } = req.body || {};
       if (
@@ -247,6 +313,9 @@ async function startServer() {
     try {
       if (isSupabaseAuthConfigured()) {
         return res.status(403).json({ error: 'O acesso de convidados é autenticado pelo Supabase Auth.' });
+      }
+      if (!isCloudSqlConfigured()) {
+        return res.status(503).json({ error: 'Banco de dados não configurado neste servidor.' });
       }
       const { email, password } = req.body || {};
       if (!isValidEmailInput(email) || typeof password !== 'string' || password.length < 6 || password.length > 256) {

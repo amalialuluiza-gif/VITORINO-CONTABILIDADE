@@ -1,16 +1,28 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 let cachedAdminClient: SupabaseClient | null = null;
 let loggedInvalidConfig = false;
 
 const PLACEHOLDER_RE = /^(my_|your_|example|placeholder|changeme|null|undefined)/i;
+const supabaseUserTokenStorage = new AsyncLocalStorage<string>();
+
+export function runWithSupabaseUserToken<T>(token: string, fn: () => T): T {
+  return supabaseUserTokenStorage.run(token, fn);
+}
+
+export function getRequestSupabaseUserToken(): string | undefined {
+  return supabaseUserTokenStorage.getStore();
+}
 
 export function normalizeSupabaseUrl(raw: string | undefined): string | null {
   if (!raw) return null;
   let cleaned = raw.trim().replace(/^["']|["']$/g, '').trim();
   if (!cleaned || PLACEHOLDER_RE.test(cleaned)) return null;
 
-  if (!/^https?:\/\//i.test(cleaned) && /^[a-z0-9-]+\.supabase\.(co|in|net)$/i.test(cleaned)) {
+  if (cleaned.startsWith('//')) {
+    cleaned = `https:${cleaned}`;
+  } else if (!/^https?:\/\//i.test(cleaned) && /^[a-z0-9-]+\.supabase\.(co|in|net)$/i.test(cleaned)) {
     cleaned = `https://${cleaned}`;
   }
 
@@ -45,13 +57,31 @@ export function getSupabaseUrl(): string | null {
 }
 
 export function getSupabaseServiceRoleKey(): string | null {
-  return normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const key = normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  if (!key || key.startsWith('sb_publishable_')) {
+    return null;
+  }
+  return key;
 }
 
 export function getSupabaseAnonKey(): string | null {
-  return (
+  const explicitAnon =
     normalizeSupabaseKey(process.env.SUPABASE_ANON_KEY) ||
-    normalizeSupabaseKey(process.env.VITE_SUPABASE_ANON_KEY)
+    normalizeSupabaseKey(process.env.VITE_SUPABASE_ANON_KEY);
+  if (explicitAnon) return explicitAnon;
+
+  const fallbackKey = normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  if (fallbackKey && fallbackKey.startsWith('sb_publishable_')) {
+    return fallbackKey;
+  }
+  return null;
+}
+
+export function isCloudSqlConfigured(): boolean {
+  return Boolean(
+    process.env.SQL_HOST?.trim() &&
+      process.env.SQL_DB_NAME?.trim() &&
+      process.env.SQL_USER?.trim()
   );
 }
 
@@ -67,36 +97,65 @@ export function isSupabaseConfigured(): boolean {
   const url = getSupabaseUrl();
   const key = getSupabaseServiceRoleKey();
 
-  if ((rawUrl?.trim() || rawKey?.trim()) && (!url || !key) && !loggedInvalidConfig) {
+  if (url && key) {
+    return true;
+  }
+
+  // Fora do Cloud SQL (ambiente externo apenas com SUPABASE_URL + SUPABASE_ANON_KEY),
+  // o Supabase atua também como banco de dados via JWT do usuário autenticado e RLS.
+  if (isSupabaseAuthConfigured() && !isCloudSqlConfigured()) {
+    return true;
+  }
+
+  if ((rawUrl?.trim() || rawKey?.trim()) && (!url || (!key && !getSupabaseAnonKey())) && !loggedInvalidConfig) {
     loggedInvalidConfig = true;
     console.warn(
-      'Configuração completa do Supabase (URL + SERVICE_ROLE_KEY) incompleta ou inválida. Dados operando no PostgreSQL integrado.'
+      'Configuração do Supabase incompleta ou inválida (verifique SUPABASE_URL e chaves).'
     );
   }
 
-  return Boolean(url && key);
+  return false;
 }
 
 export function getSupabaseAdmin(): SupabaseClient {
   const url = getSupabaseUrl();
-  const key = getSupabaseServiceRoleKey();
+  const serviceKey = getSupabaseServiceRoleKey();
 
-  if (!url || !key) {
-    throw new Error(
-      'Supabase não configurado: defina SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY válidas.'
-    );
+  if (url && serviceKey) {
+    if (!cachedAdminClient) {
+      cachedAdminClient = createClient(url, serviceKey, {
+        auth: {
+          autoRefreshToken: false,
+          persistSession: false,
+        },
+      });
+    }
+    return cachedAdminClient;
   }
 
-  if (!cachedAdminClient) {
-    cachedAdminClient = createClient(url, key, {
+  const anonKey = getSupabaseAnonKey();
+  const userToken = supabaseUserTokenStorage.getStore();
+  if (url && anonKey) {
+    return createClient(url, anonKey, {
       auth: {
         autoRefreshToken: false,
         persistSession: false,
       },
+      ...(userToken
+        ? {
+            global: {
+              headers: {
+                Authorization: `Bearer ${userToken}`,
+              },
+            },
+          }
+        : {}),
     });
   }
 
-  return cachedAdminClient;
+  throw new Error(
+    'Supabase não configurado: defina SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY (ou SUPABASE_ANON_KEY com usuário autenticado).'
+  );
 }
 
 export function createSupabaseAuthClient(): SupabaseClient {
