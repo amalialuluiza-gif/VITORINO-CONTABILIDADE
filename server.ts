@@ -7,7 +7,7 @@ import {
   requireAuth,
   type AuthRequest,
 } from './src/middleware/auth.ts';
-import { createSupabaseAuthClient, isSupabaseConfigured } from './src/lib/supabase-admin.ts';
+import { createSupabaseAuthClient, isSupabaseAuthConfigured } from './src/lib/supabase-admin.ts';
 import { signLocalSessionToken } from './src/lib/passwordAuth.ts';
 import {
   claimLocalAdminRepo,
@@ -94,7 +94,7 @@ async function startServer() {
   // Configuração pública do método de autenticação (Supabase Auth ou fallback PostgreSQL)
   app.get('/api/auth/config', async (_req, res) => {
     try {
-      if (isSupabaseConfigured()) {
+      if (isSupabaseAuthConfigured()) {
         return res.json({
           authMode: 'supabase',
           needsFirstRunClaim: false,
@@ -120,7 +120,7 @@ async function startServer() {
       }
       const emailLower = email.trim().toLowerCase();
 
-      if (isSupabaseConfigured()) {
+      if (isSupabaseAuthConfigured()) {
         const supabaseAuth = createSupabaseAuthClient();
         const { data, error } = await supabaseAuth.auth.signInWithPassword({
           email: emailLower,
@@ -201,7 +201,7 @@ async function startServer() {
   // Configuração inicial da senha do administrador quando Supabase ainda não foi conectado
   app.post('/api/auth/claim-admin', async (req: Request, res: Response) => {
     try {
-      if (isSupabaseConfigured()) {
+      if (isSupabaseAuthConfigured()) {
         return res.status(403).json({ error: 'A autenticação é gerenciada diretamente pelo Supabase Auth.' });
       }
       const { email, nome, password } = req.body || {};
@@ -245,7 +245,7 @@ async function startServer() {
   // Ativação de acesso para colega convidado quando em modo PostgreSQL local
   app.post('/api/auth/register-invited', async (req: Request, res: Response) => {
     try {
-      if (isSupabaseConfigured()) {
+      if (isSupabaseAuthConfigured()) {
         return res.status(403).json({ error: 'O acesso de convidados é autenticado pelo Supabase Auth.' });
       }
       const { email, password } = req.body || {};
@@ -285,7 +285,7 @@ async function startServer() {
   app.post('/api/auth/refresh', async (req: Request, res: Response) => {
     try {
       const { refreshToken } = req.body || {};
-      if (!isSupabaseConfigured() || typeof refreshToken !== 'string' || !refreshToken.trim()) {
+      if (!isSupabaseAuthConfigured() || typeof refreshToken !== 'string' || !refreshToken.trim()) {
         return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
       }
       const supabaseAuth = createSupabaseAuthClient();

@@ -1,5 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
-import { getSupabaseAdmin, isSupabaseConfigured } from '../lib/supabase-admin.ts';
+import {
+  createSupabaseAuthClient,
+  getSupabaseAdmin,
+  isSupabaseAuthConfigured,
+  isSupabaseConfigured,
+} from '../lib/supabase-admin.ts';
 import { verifyLocalSessionToken } from '../lib/passwordAuth.ts';
 import { findActiveMember } from '../db/dataProvider.ts';
 import type { MemberPrivate } from '../types.ts';
@@ -34,8 +39,11 @@ export const requireAuth = async (
   }
 
   try {
-    if (isSupabaseConfigured()) {
-      const { data, error } = await getSupabaseAdmin().auth.getUser(token);
+    if (isSupabaseAuthConfigured()) {
+      const authClient = isSupabaseConfigured()
+        ? getSupabaseAdmin()
+        : createSupabaseAuthClient();
+      const { data, error } = await authClient.auth.getUser(token);
       if (error || !data?.user?.email) {
         return res.status(401).json({ error: 'Não autorizado: sessão Supabase inválida ou expirada.' });
       }

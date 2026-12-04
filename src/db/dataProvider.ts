@@ -22,11 +22,21 @@ export async function findActiveMember(params: {
   if (isSupabaseConfigured()) {
     return supabaseRepo.findActiveMemberSupabase(params);
   }
-  const [m] = await db
+  let [m] = await db
     .select()
     .from(members)
     .where(eq(members.uid, params.uid))
     .limit(1);
+
+  if (!m && params.email) {
+    const emailLower = params.email.trim().toLowerCase();
+    [m] = await db
+      .select()
+      .from(members)
+      .where(eq(members.email, emailLower))
+      .limit(1);
+  }
+
   if (!m) return null;
   return {
     uid: m.uid,

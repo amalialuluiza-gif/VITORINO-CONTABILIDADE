@@ -98,11 +98,19 @@ export async function verificarOuProvisionarUsuarioRepo(params: {
   const { uid } = params;
 
   try {
-    const [existing] = await db
+    let [existing] = await db
       .select()
       .from(members)
       .where(eq(members.uid, uid))
       .limit(1);
+
+    if (!existing) {
+      [existing] = await db
+        .select()
+        .from(members)
+        .where(eq(members.email, emailLower))
+        .limit(1);
+    }
 
     if (existing) {
       const member: MemberPrivate = {
@@ -140,6 +148,12 @@ export async function verificarOuProvisionarUsuarioRepo(params: {
         papel = invite.papel;
         adminUids = invite.adminUids.length > 0 ? invite.adminUids : [uid];
         nomePadrao = invite.nome || nomePadrao;
+      } else {
+        const existingMembers = await db.select({ uid: members.uid }).from(members).limit(1);
+        if (existingMembers.length === 0) {
+          papel = 'admin';
+          adminUids = [uid];
+        }
       }
     }
 

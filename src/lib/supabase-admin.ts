@@ -37,16 +37,40 @@ export function normalizeSupabaseKey(raw: string | undefined): string | null {
   return cleaned;
 }
 
+export function getSupabaseUrl(): string | null {
+  return (
+    normalizeSupabaseUrl(process.env.SUPABASE_URL) ||
+    normalizeSupabaseUrl(process.env.VITE_SUPABASE_URL)
+  );
+}
+
+export function getSupabaseServiceRoleKey(): string | null {
+  return normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+export function getSupabaseAnonKey(): string | null {
+  return (
+    normalizeSupabaseKey(process.env.SUPABASE_ANON_KEY) ||
+    normalizeSupabaseKey(process.env.VITE_SUPABASE_ANON_KEY)
+  );
+}
+
+export function isSupabaseAuthConfigured(): boolean {
+  const url = getSupabaseUrl();
+  const key = getSupabaseAnonKey() || getSupabaseServiceRoleKey();
+  return Boolean(url && key);
+}
+
 export function isSupabaseConfigured(): boolean {
-  const rawUrl = process.env.SUPABASE_URL;
+  const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const rawKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const url = normalizeSupabaseUrl(rawUrl);
-  const key = normalizeSupabaseKey(rawKey);
+  const url = getSupabaseUrl();
+  const key = getSupabaseServiceRoleKey();
 
   if ((rawUrl?.trim() || rawKey?.trim()) && (!url || !key) && !loggedInvalidConfig) {
     loggedInvalidConfig = true;
     console.warn(
-      'Configuração do Supabase incompleta ou inválida (SUPABASE_URL deve ser uma URL HTTP/HTTPS válida). Utilizando PostgreSQL integrado.'
+      'Configuração completa do Supabase (URL + SERVICE_ROLE_KEY) incompleta ou inválida. Dados operando no PostgreSQL integrado.'
     );
   }
 
@@ -54,12 +78,12 @@ export function isSupabaseConfigured(): boolean {
 }
 
 export function getSupabaseAdmin(): SupabaseClient {
-  const url = normalizeSupabaseUrl(process.env.SUPABASE_URL);
-  const key = normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const url = getSupabaseUrl();
+  const key = getSupabaseServiceRoleKey();
 
   if (!url || !key) {
     throw new Error(
-      'Supabase não configurado: defina uma SUPABASE_URL HTTP/HTTPS válida e SUPABASE_SERVICE_ROLE_KEY.'
+      'Supabase não configurado: defina SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY válidas.'
     );
   }
 
@@ -76,14 +100,12 @@ export function getSupabaseAdmin(): SupabaseClient {
 }
 
 export function createSupabaseAuthClient(): SupabaseClient {
-  const url = normalizeSupabaseUrl(process.env.SUPABASE_URL);
-  const key =
-    normalizeSupabaseKey(process.env.SUPABASE_ANON_KEY) ||
-    normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const url = getSupabaseUrl();
+  const key = getSupabaseAnonKey() || getSupabaseServiceRoleKey();
 
   if (!url || !key) {
     throw new Error(
-      'Supabase Auth não configurado: defina SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY (ou SUPABASE_ANON_KEY).'
+      'Supabase Auth não configurado: defina SUPABASE_URL e SUPABASE_ANON_KEY (ou SUPABASE_SERVICE_ROLE_KEY).'
     );
   }
 

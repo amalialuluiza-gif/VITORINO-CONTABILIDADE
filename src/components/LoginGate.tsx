@@ -29,20 +29,16 @@ export function LoginGate({
   onRegisterInvited,
   onLogout,
 }: LoginGateProps) {
-  const [formView, setFormView] = useState<FormView>(
-    authMode === 'local' && needsFirstRunClaim ? 'claim' : 'login'
-  );
+  const [formView, setFormView] = useState<FormView>('login');
   const [email, setEmail] = useState('');
   const [nome, setNome] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
-    if (authMode === 'supabase') {
+    if (authMode === 'supabase' && formView !== 'login') {
       setFormView('login');
-    } else if (needsFirstRunClaim) {
-      setFormView('claim');
-    } else if (formView === 'claim') {
+    } else if (!needsFirstRunClaim && formView === 'claim') {
       setFormView('login');
     }
   }, [authMode, needsFirstRunClaim, formView]);
@@ -61,6 +57,9 @@ export function LoginGate({
     e.preventDefault();
     await onRegisterInvited(email, password);
   };
+
+  const secondaryTab: FormView = needsFirstRunClaim ? 'claim' : 'invite';
+  const secondaryLabel = needsFirstRunClaim ? 'Primeiro acesso' : 'Ativar convite';
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-6">
@@ -84,6 +83,49 @@ export function LoginGate({
 
         {mode === 'unauthenticated' && (
           <div className="space-y-4 border-t border-slate-100 pt-5">
+            {authMode === 'local' && (
+              <>
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 leading-relaxed">
+                  As variáveis <code className="font-mono">SUPABASE_URL</code> e{' '}
+                  <code className="font-mono">SUPABASE_ANON_KEY</code> (ou{' '}
+                  <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code>) ainda não estão
+                  definidas no ambiente do servidor. Enquanto não forem configuradas em Secrets, o
+                  login opera no banco integrado.
+                </div>
+
+                <div className="flex border-b border-slate-200 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormView('login');
+                      setPassword('');
+                    }}
+                    className={`flex-1 py-2.5 text-center border-b-2 transition-colors cursor-pointer ${
+                      formView === 'login'
+                        ? 'border-slate-900 text-slate-900'
+                        : 'border-transparent text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    Entrar (E-mail e Senha)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormView(secondaryTab);
+                      setPassword('');
+                    }}
+                    className={`flex-1 py-2.5 text-center border-b-2 transition-colors cursor-pointer ${
+                      formView === secondaryTab
+                        ? 'border-slate-900 text-slate-900'
+                        : 'border-transparent text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    {secondaryLabel}
+                  </button>
+                </div>
+              </>
+            )}
+
             {errorMsg && (
               <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg leading-relaxed">
                 {errorMsg}
@@ -142,31 +184,20 @@ export function LoginGate({
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   <LogIn className="w-4 h-4" />
-                  {submitting ? 'Autenticando...' : 'Entrar'}
+                  {submitting
+                    ? 'Autenticando...'
+                    : authMode === 'supabase'
+                      ? 'Entrar com Supabase'
+                      : 'Entrar'}
                 </button>
-
-                {authMode === 'local' && !needsFirstRunClaim && (
-                  <div className="text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormView('invite');
-                        setPassword('');
-                      }}
-                      className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline cursor-pointer"
-                    >
-                      Primeiro acesso com convite? Definir senha
-                    </button>
-                  </div>
-                )}
               </form>
             )}
 
             {formView === 'claim' && authMode === 'local' && (
               <form onSubmit={handleSubmitClaim} className="space-y-4">
                 <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 leading-relaxed">
-                  Primeiro acesso do escritório: cadastre o administrador inicial para liberar o
-                  painel.
+                  Primeiro acesso sem Supabase conectado: defina o administrador inicial para
+                  liberar o painel de demonstração.
                 </div>
 
                 <div className="space-y-1.5">
@@ -302,26 +333,13 @@ export function LoginGate({
                   <UserCheck className="w-4 h-4" />
                   {submitting ? 'Ativando acesso...' : 'Ativar acesso e entrar'}
                 </button>
-
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormView('login');
-                      setPassword('');
-                    }}
-                    className="text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
-                  >
-                    Já tenho senha · Voltar para login
-                  </button>
-                </div>
               </form>
             )}
 
             <p className="text-xs text-slate-500 leading-relaxed pt-1">
               {authMode === 'supabase'
-                ? 'Conformidade LGPD: autenticação individual por e-mail e senha registrados no Supabase Auth, sem armazenamento de certificados digitais. Fuso horário America/Sao_Paulo e datas em dd/mm/aaaa.'
-                : 'Conformidade LGPD: autenticação individual por e-mail e senha sem armazenamento de certificados digitais. Fuso horário America/Sao_Paulo e datas em dd/mm/aaaa.'}
+                ? 'Autenticação individual por e-mail e senha registrados no Supabase Auth. Fuso horário America/Sao_Paulo e datas em dd/mm/aaaa.'
+                : 'Autenticação individual por e-mail e senha sem armazenamento de certificados digitais. Fuso horário America/Sao_Paulo e datas em dd/mm/aaaa.'}
             </p>
           </div>
         )}
