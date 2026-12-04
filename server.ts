@@ -7,6 +7,14 @@ import {
   requireAuth,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import { createSupabaseAuthClient, isSupabaseConfigured } from './src/lib/supabase-admin.ts';
+import { signLocalSessionToken } from './src/lib/passwordAuth.ts';
+import {
+  claimLocalAdminRepo,
+  loginLocalWithPasswordRepo,
+  needsLocalAdminClaimRepo,
+  registerInvitedLocalRepo,
+} from './src/db/repository.ts';
 import {
   alternarStatusMembro as alternarStatusMembroRepo,
   atualizarObrigacao as atualizarObrigacaoRepo,
@@ -61,6 +69,12 @@ function isValidIdParam(id: string): boolean {
   return /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
+function isValidEmailInput(email: unknown): email is string {
+  if (typeof email !== 'string') return false;
+  const trimmed = email.trim();
+  return trimmed.length >= 5 && trimmed.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+}
+
 async function startServer() {
   const app = express();
 
@@ -77,7 +91,221 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Autenticação e provisionamento inicial de sessão
+  // Configuração pública do método de autenticação (Supabase Auth ou fallback PostgreSQL)
+  app.get('/api/auth/config', async (_req, res) => {
+    try {
+      if (isSupabaseConfigured()) {
+        return res.json({
+          authMode: 'supabase',
+          needsFirstRunClaim: false,
+        });
+      }
+      const needsFirstRunClaim = await needsLocalAdminClaimRepo();
+      return res.json({
+        authMode: 'local',
+        needsFirstRunClaim,
+      });
+    } catch (error) {
+      console.error('Error in GET /api/auth/config:', error);
+      return res.status(500).json({ error: 'Falha ao consultar configuração de acesso.' });
+    }
+  });
+
+  // Login com e-mail e senha (Supabase Auth prioritário ou fallback PostgreSQL integrado)
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
+    try {
+      const { email, password } = req.body || {};
+      if (!isValidEmailInput(email) || typeof password !== 'string' || password.length === 0 || password.length > 256) {
+        return res.status(400).json({ error: 'Informe um e-mail válido e sua senha.' });
+      }
+      const emailLower = email.trim().toLowerCase();
+
+      if (isSupabaseConfigured()) {
+        const supabaseAuth = createSupabaseAuthClient();
+        const { data, error } = await supabaseAuth.auth.signInWithPassword({
+          email: emailLower,
+          password,
+        });
+
+        if (error || !data?.user || !data?.session?.access_token) {
+          return res.status(401).json({ error: 'E-mail ou senha inválidos no Supabase.' });
+        }
+
+        const result = await verificarOuProvisionarUsuarioRepo({
+          uid: data.user.id,
+          email: data.user.email || emailLower,
+          displayName:
+            typeof data.user.user_metadata?.full_name === 'string'
+              ? data.user.user_metadata.full_name
+              : undefined,
+        });
+
+        if (result.status === 'nao_autorizado') {
+          return res.status(403).json({
+            status: 'nao_autorizado',
+            error: 'Este e-mail ainda não foi autorizado pelo administrador do escritório.',
+          });
+        }
+        if (result.status === 'inativo') {
+          return res.status(403).json({
+            status: 'inativo',
+            error: 'Seu acesso está desativado no sistema.',
+          });
+        }
+
+        return res.json({
+          status: 'autorizado',
+          accessToken: data.session.access_token,
+          refreshToken: data.session.refresh_token || null,
+          member: result.member,
+        });
+      }
+
+      const localResult = await loginLocalWithPasswordRepo({
+        email: emailLower,
+        password,
+      });
+
+      if (localResult.status === 'invalido') {
+        return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+      }
+      if (localResult.status === 'convite_pendente') {
+        return res.status(409).json({
+          status: 'convite_pendente',
+          error: 'Convite localizado. Utilize a opção "Ativar convite" para definir sua senha.',
+        });
+      }
+      if (localResult.status === 'inativo' || !localResult.member) {
+        return res.status(403).json({
+          status: 'inativo',
+          error: 'Seu acesso está desativado no sistema.',
+        });
+      }
+
+      const accessToken = signLocalSessionToken({
+        uid: localResult.member.uid,
+        email: localResult.member.email,
+      });
+      return res.json({
+        status: 'autorizado',
+        accessToken,
+        refreshToken: null,
+        member: localResult.member,
+      });
+    } catch (error) {
+      console.error('Error in POST /api/auth/login:', error);
+      return res.status(500).json({ error: 'Falha ao autenticar usuário.' });
+    }
+  });
+
+  // Configuração inicial da senha do administrador quando Supabase ainda não foi conectado
+  app.post('/api/auth/claim-admin', async (req: Request, res: Response) => {
+    try {
+      if (isSupabaseConfigured()) {
+        return res.status(403).json({ error: 'A autenticação é gerenciada diretamente pelo Supabase Auth.' });
+      }
+      const { email, nome, password } = req.body || {};
+      if (
+        !isValidEmailInput(email) ||
+        typeof nome !== 'string' ||
+        nome.trim().length < 2 ||
+        typeof password !== 'string' ||
+        password.length < 6 ||
+        password.length > 256
+      ) {
+        return res.status(400).json({
+          error: 'Preencha nome (mín. 2 caracteres), e-mail válido e senha com pelo menos 6 caracteres.',
+        });
+      }
+
+      const member = await claimLocalAdminRepo({
+        email: email.trim().toLowerCase(),
+        nome: nome.trim(),
+        password,
+      });
+      const accessToken = signLocalSessionToken({
+        uid: member.uid,
+        email: member.email,
+      });
+      return res.json({
+        status: 'autorizado',
+        accessToken,
+        refreshToken: null,
+        member,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('já foi configurada')) {
+        return res.status(409).json({ error: error.message });
+      }
+      console.error('Error in POST /api/auth/claim-admin:', error);
+      return res.status(500).json({ error: 'Falha ao configurar administrador inicial.' });
+    }
+  });
+
+  // Ativação de acesso para colega convidado quando em modo PostgreSQL local
+  app.post('/api/auth/register-invited', async (req: Request, res: Response) => {
+    try {
+      if (isSupabaseConfigured()) {
+        return res.status(403).json({ error: 'O acesso de convidados é autenticado pelo Supabase Auth.' });
+      }
+      const { email, password } = req.body || {};
+      if (!isValidEmailInput(email) || typeof password !== 'string' || password.length < 6 || password.length > 256) {
+        return res.status(400).json({
+          error: 'Informe o e-mail convidado e uma senha com pelo menos 6 caracteres.',
+        });
+      }
+
+      const member = await registerInvitedLocalRepo({
+        email: email.trim().toLowerCase(),
+        password,
+      });
+      const accessToken = signLocalSessionToken({
+        uid: member.uid,
+        email: member.email,
+      });
+      return res.json({
+        status: 'autorizado',
+        accessToken,
+        refreshToken: null,
+        member,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('convite')) {
+        return res.status(403).json({ error: error.message });
+      }
+      if (error instanceof Error && error.message.includes('cadastrada')) {
+        return res.status(409).json({ error: error.message });
+      }
+      console.error('Error in POST /api/auth/register-invited:', error);
+      return res.status(500).json({ error: 'Falha ao ativar convite do usuário.' });
+    }
+  });
+
+  // Renovação de token Supabase em memória
+  app.post('/api/auth/refresh', async (req: Request, res: Response) => {
+    try {
+      const { refreshToken } = req.body || {};
+      if (!isSupabaseConfigured() || typeof refreshToken !== 'string' || !refreshToken.trim()) {
+        return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
+      }
+      const supabaseAuth = createSupabaseAuthClient();
+      const { data, error } = await supabaseAuth.auth.refreshSession({
+        refresh_token: refreshToken.trim(),
+      });
+      if (error || !data?.session?.access_token) {
+        return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
+      }
+      return res.json({
+        accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token || null,
+      });
+    } catch (error) {
+      console.error('Error in POST /api/auth/refresh:', error);
+      return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
+    }
+  });
+
+  // Validação/re-sincronização de sessão autenticada
   app.post('/api/auth/session', requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const user = req.user!;

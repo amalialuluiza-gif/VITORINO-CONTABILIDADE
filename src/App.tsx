@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Briefcase,
   Building2,
@@ -20,7 +19,6 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { auth, googleProvider } from './firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginGate } from './components/LoginGate';
 import { PainelObrigacoes } from './components/PainelObrigacoes';
@@ -40,14 +38,21 @@ import {
 } from './lib/fiscalEngine';
 import { REGRAS_PADRAO } from './lib/defaultRules';
 import {
+  SESSION_EXPIRED_EVENT_NAME,
   SYNC_EVENT_NAME,
   carregarBootstrapDados,
+  encerrarSessao,
   excluirObrigacoesDasLegadas,
   inicializarRegrasEFeriadosPadrao,
   limparObrigacoesDmsNaoCadastradas,
+  loginComEmailSenha,
+  obterConfigAuth,
+  registrarConvidadoLocal,
+  reivindicarAdminLocal,
   sincronizarAcessoEquipe,
   sincronizarRegrasPadraoFaltantes,
-  verificarOuProvisionarUsuario,
+  type AuthAttemptResult,
+  type AuthMode,
 } from './services/firestoreService';
 import type {
   AuditoriaLog,
@@ -87,8 +92,11 @@ function isCategoriaTab(aba: AbaAtiva): aba is CategoriaTabId {
 }
 
 function AppContent() {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authMode, setAuthMode] = useState<AuthMode>('supabase');
+  const [needsFirstRunClaim, setNeedsFirstRunClaim] = useState(false);
+  const [attemptEmail, setAttemptEmail] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [submittingAuth, setSubmittingAuth] = useState(false);
   const [gateMode, setGateMode] = useState<'unauthenticated' | 'checking' | 'unauthorized' | 'inactive' | 'ready'>('checking');
   const [authError, setAuthError] = useState<string | null>(null);
   const [currentMember, setCurrentMember] = useState<MemberPrivate | null>(null);
@@ -118,40 +126,56 @@ function AppContent() {
   const syncingAccessInFlightRef = useRef(false);
   const bootstrapSeqRef = useRef(0);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setAuthError(null);
-
-      if (!user) {
-        setCurrentMember(null);
-        setGateMode('unauthenticated');
-        setAuthReady(true);
-        return;
-      }
-
-      setGateMode('checking');
-      try {
-        const res = await verificarOuProvisionarUsuario(user);
-        if (res.status === 'autorizado' && res.member) {
-          setCurrentMember(res.member);
-          setGateMode('ready');
-        } else if (res.status === 'inativo') {
-          setCurrentMember(null);
-          setGateMode('inactive');
-        } else {
-          setCurrentMember(null);
-          setGateMode('unauthorized');
-        }
-      } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Erro ao validar acesso.');
-        setGateMode('unauthenticated');
-      } finally {
-        setAuthReady(true);
-      }
-    });
-    return () => unsub();
+  const resetWorkspaceState = useCallback(() => {
+    setCurrentMember(null);
+    setStaff([]);
+    setInvites([]);
+    setClientes([]);
+    setObrigacoes([]);
+    setDocumentos([]);
+    setRegras([]);
+    setFeriados([]);
+    setAuditoria([]);
+    setRegrasCarregadas(false);
+    seededRef.current = false;
+    syncedMissingRulesRef.current = false;
+    cleanedDasObligRef.current = false;
+    bootstrapSeqRef.current += 1;
   }, []);
+
+  const refreshAuthConfig = useCallback(async () => {
+    try {
+      const cfg = await obterConfigAuth();
+      setAuthMode(cfg.authMode);
+      setNeedsFirstRunClaim(cfg.needsFirstRunClaim);
+    } catch (err) {
+      console.error('Falha ao obter configuração de autenticação:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      await refreshAuthConfig();
+      if (!active) return;
+      setGateMode('unauthenticated');
+      setAuthReady(true);
+    })();
+
+    const handleSessionExpired = () => {
+      encerrarSessao();
+      resetWorkspaceState();
+      setGateMode('unauthenticated');
+      setAuthError('Sessão expirada. Entre novamente com seu e-mail e senha.');
+      refreshAuthConfig();
+    };
+
+    window.addEventListener(SESSION_EXPIRED_EVENT_NAME, handleSessionExpired);
+    return () => {
+      active = false;
+      window.removeEventListener(SESSION_EXPIRED_EVENT_NAME, handleSessionExpired);
+    };
+  }, [refreshAuthConfig, resetWorkspaceState]);
 
   const carregarWorkspace = useCallback(async () => {
     if (!authReady || gateMode !== 'ready' || !currentMember) return;
@@ -416,17 +440,74 @@ function AppContent() {
     return counts;
   }, [obrigacoes, clientes]);
 
-  const handleLogin = async () => {
+  const aplicarResultadoAuth = (email: string, res: AuthAttemptResult) => {
+    setAttemptEmail(email.trim().toLowerCase());
+    if (res.status === 'autorizado' && res.member) {
+      setCurrentMember(res.member);
+      setNeedsFirstRunClaim(false);
+      setGateMode('ready');
+      setAuthError(null);
+    } else if (res.status === 'nao_autorizado') {
+      setCurrentMember(null);
+      setGateMode('unauthorized');
+      setAuthError(res.error || null);
+    } else if (res.status === 'inativo') {
+      setCurrentMember(null);
+      setGateMode('inactive');
+      setAuthError(res.error || null);
+    } else {
+      setCurrentMember(null);
+      setGateMode('unauthenticated');
+      setAuthError(res.error || 'Não foi possível validar e-mail e senha.');
+    }
+  };
+
+  const handleLogin = async (email: string, password: string) => {
     setAuthError(null);
+    setSubmittingAuth(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const res = await loginComEmailSenha(email, password);
+      aplicarResultadoAuth(email, res);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Falha no login Google.');
+      setAuthError(err instanceof Error ? err.message : 'Falha na autenticação.');
+    } finally {
+      setSubmittingAuth(false);
+    }
+  };
+
+  const handleClaimAdmin = async (email: string, nome: string, password: string) => {
+    setAuthError(null);
+    setSubmittingAuth(true);
+    try {
+      const res = await reivindicarAdminLocal(email, nome, password);
+      aplicarResultadoAuth(email, res);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Falha ao configurar administrador.');
+    } finally {
+      setSubmittingAuth(false);
+    }
+  };
+
+  const handleRegisterInvited = async (email: string, password: string) => {
+    setAuthError(null);
+    setSubmittingAuth(true);
+    try {
+      const res = await registrarConvidadoLocal(email, password);
+      aplicarResultadoAuth(email, res);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Falha ao ativar convite.');
+    } finally {
+      setSubmittingAuth(false);
     }
   };
 
   const handleLogout = async () => {
-    await signOut(auth);
+    encerrarSessao();
+    resetWorkspaceState();
+    setAttemptEmail(null);
+    setAuthError(null);
+    setGateMode('unauthenticated');
+    await refreshAuthConfig();
   };
 
   const abrirFichaCliente = (clienteId: string) => {
@@ -460,9 +541,14 @@ function AppContent() {
     return (
       <LoginGate
         mode={gateMode === 'ready' ? 'checking' : gateMode}
-        user={firebaseUser}
+        authMode={authMode}
+        needsFirstRunClaim={needsFirstRunClaim}
+        attemptEmail={attemptEmail}
         errorMsg={authError}
+        submitting={submittingAuth}
         onLogin={handleLogin}
+        onClaimAdmin={handleClaimAdmin}
+        onRegisterInvited={handleRegisterInvited}
         onLogout={handleLogout}
       />
     );

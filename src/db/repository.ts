@@ -1,5 +1,6 @@
-import { desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from './index.ts';
+import { hashPassword, verifyPassword } from '../lib/passwordAuth.ts';
 import {
   auditoria,
   clientes,
@@ -186,6 +187,267 @@ export async function verificarOuProvisionarUsuarioRepo(params: {
   } catch (error) {
     console.error('Database error in verificarOuProvisionarUsuarioRepo:', error);
     throw new Error('Database error: failed to provision or verify user session', { cause: error });
+  }
+}
+
+export async function needsLocalAdminClaimRepo(): Promise<boolean> {
+  try {
+    const existingWithPassword = await db
+      .select({ uid: members.uid })
+      .from(members)
+      .where(isNotNull(members.passwordHash))
+      .limit(1);
+    return existingWithPassword.length === 0;
+  } catch (error) {
+    console.error('Database error in needsLocalAdminClaimRepo:', error);
+    throw new Error('Database error: failed to check admin setup state', { cause: error });
+  }
+}
+
+export async function claimLocalAdminRepo(params: {
+  email: string;
+  nome: string;
+  password: string;
+}): Promise<MemberPrivate> {
+  const emailLower = params.email.trim().toLowerCase();
+  const pwHash = await hashPassword(params.password);
+
+  try {
+    return await db.transaction(async (tx) => {
+      const existingWithPassword = await tx
+        .select({ uid: members.uid })
+        .from(members)
+        .where(isNotNull(members.passwordHash))
+        .limit(1);
+
+      if (existingWithPassword.length > 0) {
+        throw new Error('A senha inicial do administrador já foi configurada.');
+      }
+
+      const [existingByEmail] = await tx
+        .select()
+        .from(members)
+        .where(eq(members.email, emailLower))
+        .limit(1);
+
+      const uid = existingByEmail?.uid || gerarIdSeguro('usr');
+      const finalNome = safeName(params.nome || existingByEmail?.nome, emailLower.split('@')[0]);
+
+      if (existingByEmail) {
+        await tx
+          .update(members)
+          .set({
+            nome: finalNome,
+            papel: 'admin',
+            ativo: true,
+            passwordHash: pwHash,
+            updatedAt: new Date(),
+          })
+          .where(eq(members.uid, uid));
+
+        await tx
+          .insert(staffDirectory)
+          .values({
+            uid,
+            nome: finalNome,
+            papel: 'admin',
+            ativo: true,
+            memberUids: [uid],
+          })
+          .onConflictDoUpdate({
+            target: staffDirectory.uid,
+            set: { nome: finalNome, papel: 'admin', ativo: true, updatedAt: new Date() },
+          });
+      } else {
+        await tx.insert(members).values({
+          uid,
+          email: emailLower,
+          nome: finalNome,
+          papel: 'admin',
+          ativo: true,
+          passwordHash: pwHash,
+          adminUids: [uid],
+        });
+
+        await tx.insert(staffDirectory).values({
+          uid,
+          nome: finalNome,
+          papel: 'admin',
+          ativo: true,
+          memberUids: [uid],
+        });
+      }
+
+      return {
+        uid,
+        email: emailLower,
+        nome: finalNome,
+        papel: 'admin',
+        ativo: true,
+        adminUids: [uid],
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('já foi configurada')) {
+      throw error;
+    }
+    console.error('Database error in claimLocalAdminRepo:', error);
+    throw new Error('Database error: failed to claim initial admin account', { cause: error });
+  }
+}
+
+export async function loginLocalWithPasswordRepo(params: {
+  email: string;
+  password: string;
+}): Promise<{
+  status: 'autorizado' | 'inativo' | 'invalido' | 'convite_pendente';
+  member?: MemberPrivate;
+}> {
+  const emailLower = params.email.trim().toLowerCase();
+
+  try {
+    const [existing] = await db
+      .select()
+      .from(members)
+      .where(eq(members.email, emailLower))
+      .limit(1);
+
+    if (!existing) {
+      const [invite] = await db
+        .select()
+        .from(officeInvites)
+        .where(eq(officeInvites.email, emailLower))
+        .limit(1);
+      if (invite && invite.ativo) {
+        return { status: 'convite_pendente' };
+      }
+      return { status: 'invalido' };
+    }
+
+    if (!existing.passwordHash) {
+      return { status: 'invalido' };
+    }
+
+    const ok = await verifyPassword(params.password, existing.passwordHash);
+    if (!ok) {
+      return { status: 'invalido' };
+    }
+
+    const member: MemberPrivate = {
+      uid: existing.uid,
+      email: existing.email,
+      nome: existing.nome,
+      papel: existing.papel,
+      ativo: existing.ativo,
+      adminUids: existing.adminUids,
+    };
+
+    if (!existing.ativo) {
+      return { status: 'inativo', member };
+    }
+
+    return { status: 'autorizado', member };
+  } catch (error) {
+    console.error('Database error in loginLocalWithPasswordRepo:', error);
+    throw new Error('Database error: failed to verify credentials', { cause: error });
+  }
+}
+
+export async function registerInvitedLocalRepo(params: {
+  email: string;
+  password: string;
+}): Promise<MemberPrivate> {
+  const emailLower = params.email.trim().toLowerCase();
+  const pwHash = await hashPassword(params.password);
+
+  try {
+    return await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(members)
+        .where(eq(members.email, emailLower))
+        .limit(1);
+
+      if (existing && existing.passwordHash) {
+        throw new Error('Este e-mail já possui senha cadastrada.');
+      }
+
+      const [invite] = await tx
+        .select()
+        .from(officeInvites)
+        .where(eq(officeInvites.email, emailLower))
+        .limit(1);
+
+      if (!invite || !invite.ativo) {
+        throw new Error('E-mail não possui convite ativo.');
+      }
+
+      const uid = existing?.uid || gerarIdSeguro('usr');
+      const finalNome = safeName(invite.nome, emailLower.split('@')[0]);
+      const adminUids = invite.adminUids.length > 0 ? invite.adminUids : [uid];
+      const memberUidsForDirectory = Array.from(new Set([...adminUids, uid])).slice(0, 10);
+
+      if (existing) {
+        await tx
+          .update(members)
+          .set({
+            nome: finalNome,
+            papel: invite.papel,
+            ativo: true,
+            passwordHash: pwHash,
+            updatedAt: new Date(),
+          })
+          .where(eq(members.uid, uid));
+      } else {
+        await tx.insert(members).values({
+          uid,
+          email: emailLower,
+          nome: finalNome,
+          papel: invite.papel,
+          ativo: true,
+          passwordHash: pwHash,
+          adminUids,
+        });
+      }
+
+      await tx
+        .insert(staffDirectory)
+        .values({
+          uid,
+          nome: finalNome,
+          papel: invite.papel,
+          ativo: true,
+          memberUids: memberUidsForDirectory,
+        })
+        .onConflictDoUpdate({
+          target: staffDirectory.uid,
+          set: {
+            nome: finalNome,
+            papel: invite.papel,
+            ativo: true,
+            memberUids: memberUidsForDirectory,
+            updatedAt: new Date(),
+          },
+        });
+
+      return {
+        uid,
+        email: emailLower,
+        nome: finalNome,
+        papel: invite.papel,
+        ativo: true,
+        adminUids,
+      };
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('convite') || error.message.includes('cadastrada'))
+    ) {
+      throw error;
+    }
+    console.error('Database error in registerInvitedLocalRepo:', error);
+    throw new Error('Database error: failed to register invited user', { cause: error });
   }
 }
 

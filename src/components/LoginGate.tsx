@@ -1,15 +1,67 @@
-import { LogIn, LogOut, ShieldCheck } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import { useEffect, useState } from 'react';
+import { Eye, EyeOff, KeyRound, LogIn, LogOut, ShieldCheck, UserCheck } from 'lucide-react';
+import type { AuthMode } from '../services/firestoreService';
 
 interface LoginGateProps {
   mode: 'unauthenticated' | 'checking' | 'unauthorized' | 'inactive';
-  user: User | null;
+  authMode: AuthMode;
+  needsFirstRunClaim: boolean;
+  attemptEmail: string | null;
   errorMsg: string | null;
-  onLogin: () => void;
+  submitting: boolean;
+  onLogin: (email: string, password: string) => Promise<void> | void;
+  onClaimAdmin: (email: string, nome: string, password: string) => Promise<void> | void;
+  onRegisterInvited: (email: string, password: string) => Promise<void> | void;
   onLogout: () => void;
 }
 
-export function LoginGate({ mode, user, errorMsg, onLogin, onLogout }: LoginGateProps) {
+type FormView = 'login' | 'claim' | 'invite';
+
+export function LoginGate({
+  mode,
+  authMode,
+  needsFirstRunClaim,
+  attemptEmail,
+  errorMsg,
+  submitting,
+  onLogin,
+  onClaimAdmin,
+  onRegisterInvited,
+  onLogout,
+}: LoginGateProps) {
+  const [formView, setFormView] = useState<FormView>(
+    authMode === 'local' && needsFirstRunClaim ? 'claim' : 'login'
+  );
+  const [email, setEmail] = useState('');
+  const [nome, setNome] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  useEffect(() => {
+    if (authMode === 'supabase') {
+      setFormView('login');
+    } else if (needsFirstRunClaim) {
+      setFormView('claim');
+    } else if (formView === 'claim') {
+      setFormView('login');
+    }
+  }, [authMode, needsFirstRunClaim, formView]);
+
+  const handleSubmitLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onLogin(email, password);
+  };
+
+  const handleSubmitClaim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onClaimAdmin(email, nome, password);
+  };
+
+  const handleSubmitInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onRegisterInvited(email, password);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-6">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 space-y-6">
@@ -20,7 +72,7 @@ export function LoginGate({ mode, user, errorMsg, onLogin, onLogout }: LoginGate
           </div>
           <p className="text-sm text-slate-600 leading-relaxed">
             Controle interno de obrigações fiscais, contábeis e trabalhistas para escritórios de
-            contabilidade (Simples Nacional e Lucro Presumido).
+            contabilidade (Simples Nacional, Lucro Presumido e Lucro Real).
           </p>
         </div>
 
@@ -33,21 +85,243 @@ export function LoginGate({ mode, user, errorMsg, onLogin, onLogout }: LoginGate
         {mode === 'unauthenticated' && (
           <div className="space-y-4 border-t border-slate-100 pt-5">
             {errorMsg && (
-              <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+              <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg leading-relaxed">
                 {errorMsg}
               </div>
             )}
-            <button
-              type="button"
-              onClick={onLogin}
-              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              Entrar com conta Google
-            </button>
-            <p className="text-xs text-slate-500 leading-relaxed">
-              Conformidade LGPD: autenticação individual via Google sem armazenamento de senhas ou
-              certificados digitais. Fuso horário America/Sao_Paulo e datas em dd/mm/aaaa.
+
+            {formView === 'login' && (
+              <form onSubmit={handleSubmitLogin} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="login-email" className="block text-xs font-semibold text-slate-700">
+                    E-mail
+                  </label>
+                  <input
+                    id="login-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="usuario@escritorio.com.br"
+                    disabled={submitting}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 disabled:bg-slate-50"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700">
+                    Senha
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Digite sua senha"
+                      disabled={submitting}
+                      className="w-full px-3 py-2 pr-10 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 disabled:bg-slate-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  {submitting ? 'Autenticando...' : 'Entrar'}
+                </button>
+
+                {authMode === 'local' && !needsFirstRunClaim && (
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormView('invite');
+                        setPassword('');
+                      }}
+                      className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline cursor-pointer"
+                    >
+                      Primeiro acesso com convite? Definir senha
+                    </button>
+                  </div>
+                )}
+              </form>
+            )}
+
+            {formView === 'claim' && authMode === 'local' && (
+              <form onSubmit={handleSubmitClaim} className="space-y-4">
+                <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 leading-relaxed">
+                  Primeiro acesso do escritório: cadastre o administrador inicial para liberar o
+                  painel.
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="claim-nome" className="block text-xs font-semibold text-slate-700">
+                    Nome completo
+                  </label>
+                  <input
+                    id="claim-nome"
+                    type="text"
+                    required
+                    minLength={2}
+                    value={nome}
+                    onChange={(e) => setNome(e.target.value)}
+                    placeholder="Ex.: Amália Luiza"
+                    disabled={submitting}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="claim-email" className="block text-xs font-semibold text-slate-700">
+                    E-mail do administrador
+                  </label>
+                  <input
+                    id="claim-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="usuario@escritorio.com.br"
+                    disabled={submitting}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="claim-password" className="block text-xs font-semibold text-slate-700">
+                    Senha inicial (mínimo 6 caracteres)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="claim-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Crie uma senha forte"
+                      disabled={submitting}
+                      className="w-full px-3 py-2 pr-10 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  {submitting ? 'Configurando...' : 'Definir senha inicial e entrar'}
+                </button>
+              </form>
+            )}
+
+            {formView === 'invite' && authMode === 'local' && (
+              <form onSubmit={handleSubmitInvite} className="space-y-4">
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 leading-relaxed">
+                  Se o administrador já autorizou seu e-mail em Equipe e Segurança, defina sua senha
+                  de acesso abaixo.
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="invite-email" className="block text-xs font-semibold text-slate-700">
+                    E-mail convidado
+                  </label>
+                  <input
+                    id="invite-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="colega@escritorio.com.br"
+                    disabled={submitting}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="invite-password" className="block text-xs font-semibold text-slate-700">
+                    Criar senha (mínimo 6 caracteres)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="invite-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Crie sua senha de acesso"
+                      disabled={submitting}
+                      className="w-full px-3 py-2 pr-10 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <UserCheck className="w-4 h-4" />
+                  {submitting ? 'Ativando acesso...' : 'Ativar acesso e entrar'}
+                </button>
+
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormView('login');
+                      setPassword('');
+                    }}
+                    className="text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                  >
+                    Já tenho senha · Voltar para login
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <p className="text-xs text-slate-500 leading-relaxed pt-1">
+              {authMode === 'supabase'
+                ? 'Conformidade LGPD: autenticação individual por e-mail e senha registrados no Supabase Auth, sem armazenamento de certificados digitais. Fuso horário America/Sao_Paulo e datas em dd/mm/aaaa.'
+                : 'Conformidade LGPD: autenticação individual por e-mail e senha sem armazenamento de certificados digitais. Fuso horário America/Sao_Paulo e datas em dd/mm/aaaa.'}
             </p>
           </div>
         )}
@@ -57,9 +331,9 @@ export function LoginGate({ mode, user, errorMsg, onLogin, onLogout }: LoginGate
             <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg space-y-1.5">
               <p className="text-sm font-semibold text-amber-900">Acesso restrito ao escritório</p>
               <p className="text-xs text-amber-800 leading-relaxed">
-                O e-mail <span className="font-mono-tabular font-medium">{user?.email}</span> ainda
-                não foi autorizado pelo administrador deste painel. Solicite o convite na aba
-                Equipe e Segurança.
+                O e-mail <span className="font-mono-tabular font-medium">{attemptEmail}</span> ainda
+                não foi autorizado pelo administrador deste painel. Solicite o convite na aba Equipe
+                e Segurança.
               </p>
             </div>
             <button
@@ -68,7 +342,7 @@ export function LoginGate({ mode, user, errorMsg, onLogin, onLogout }: LoginGate
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
-              Sair e trocar de conta
+              Voltar para login
             </button>
           </div>
         )}
@@ -78,7 +352,7 @@ export function LoginGate({ mode, user, errorMsg, onLogin, onLogout }: LoginGate
             <div className="p-4 bg-red-50 border border-red-200 rounded-lg space-y-1.5">
               <p className="text-sm font-semibold text-red-900">Usuário desativado</p>
               <p className="text-xs text-red-800 leading-relaxed">
-                Seu acesso ({user?.email}) está inativo no momento. Contate o administrador do
+                Seu acesso ({attemptEmail}) está inativo no momento. Contate o administrador do
                 escritório.
               </p>
             </div>
@@ -88,7 +362,7 @@ export function LoginGate({ mode, user, errorMsg, onLogin, onLogout }: LoginGate
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
-              Sair
+              Voltar para login
             </button>
           </div>
         )}

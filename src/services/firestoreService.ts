@@ -1,5 +1,9 @@
-import type { User } from 'firebase/auth';
-import { getAuthToken } from '../firebase';
+import {
+  clearSessionTokens,
+  getAccessToken,
+  getRefreshToken,
+  setSessionTokens,
+} from '../lib/authSession';
 import type { PlanoSaneamentoTributario } from '../lib/fiscalEngine';
 import type {
   AuditoriaLog,
@@ -16,6 +20,20 @@ import type {
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'amalialuluiza@gmail.com';
 export const SYNC_EVENT_NAME = 'contabilprazo:sync';
+export const SESSION_EXPIRED_EVENT_NAME = 'contabilprazo:session-expired';
+
+export type AuthMode = 'supabase' | 'local';
+
+export interface AuthConfig {
+  authMode: AuthMode;
+  needsFirstRunClaim: boolean;
+}
+
+export interface AuthAttemptResult {
+  status: 'autorizado' | 'nao_autorizado' | 'inativo' | 'convite_pendente' | 'erro';
+  member?: MemberPrivate;
+  error?: string;
+}
 
 export function gerarEmailKey(email: string): string {
   return email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
@@ -35,8 +53,54 @@ export function notifyWorkspaceSync(): void {
   }
 }
 
-export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const token = await getAuthToken();
+function notifySessionExpired(): void {
+  clearSessionTokens();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT_NAME));
+  }
+}
+
+let refreshInFlight: Promise<string | null> | null = null;
+
+async function tryRefreshAccessToken(): Promise<string | null> {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return null;
+
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        const res = await fetch('/api/auth/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken }),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as { accessToken?: string; refreshToken?: string | null };
+        if (!data?.accessToken) return null;
+        setSessionTokens(data.accessToken, data.refreshToken ?? refreshToken);
+        return data.accessToken;
+      } catch {
+        return null;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+  }
+
+  return refreshInFlight;
+}
+
+export async function apiFetch<T>(
+  url: string,
+  options: RequestInit = {},
+  _retried = false
+): Promise<T> {
+  const token = getAccessToken();
+  if (!token) {
+    notifySessionExpired();
+    throw new Error('Sessão não autenticada. Entre com e-mail e senha.');
+  }
+
   const headers = new Headers(options.headers || {});
   headers.set('Authorization', `Bearer ${token}`);
   if (options.body && !headers.has('Content-Type')) {
@@ -47,6 +111,15 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     ...options,
     headers,
   });
+
+  if (response.status === 401 && !_retried) {
+    const newToken = await tryRefreshAccessToken();
+    if (newToken) {
+      return apiFetch<T>(url, options, true);
+    }
+    notifySessionExpired();
+    throw new Error('Sessão expirada. Entre novamente.');
+  }
 
   if (!response.ok) {
     let errorMessage = `Erro na requisição (${response.status}).`;
@@ -73,21 +146,87 @@ export interface BootstrapWorkspaceData {
   auditoria: AuditoriaLog[];
 }
 
-export async function carregarBootstrapDados(): Promise<BootstrapWorkspaceData> {
-  return apiFetch<BootstrapWorkspaceData>('/api/bootstrap');
+export async function obterConfigAuth(): Promise<AuthConfig> {
+  const response = await fetch('/api/auth/config');
+  if (!response.ok) {
+    throw new Error('Falha ao consultar configuração de autenticação.');
+  }
+  return (await response.json()) as AuthConfig;
 }
 
-export async function verificarOuProvisionarUsuario(_user: User): Promise<{
-  status: 'autorizado' | 'nao_autorizado' | 'inativo';
-  member?: MemberPrivate;
-}> {
-  return apiFetch<{
-    status: 'autorizado' | 'nao_autorizado' | 'inativo';
-    member?: MemberPrivate;
-  }>('/api/auth/session', {
+async function postAuthEndpoint(
+  endpoint: string,
+  body: Record<string, unknown>
+): Promise<AuthAttemptResult> {
+  const response = await fetch(endpoint, {
     method: 'POST',
-    body: JSON.stringify({}),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
+
+  let data: {
+    status?: 'autorizado' | 'nao_autorizado' | 'inativo' | 'convite_pendente';
+    accessToken?: string;
+    refreshToken?: string | null;
+    member?: MemberPrivate;
+    error?: string;
+  } = {};
+
+  try {
+    data = await response.json();
+  } catch {
+    // ignore non-JSON payload
+  }
+
+  if (response.ok && data.status === 'autorizado' && data.accessToken && data.member) {
+    setSessionTokens(data.accessToken, data.refreshToken || null);
+    return {
+      status: 'autorizado',
+      member: data.member,
+    };
+  }
+
+  if (data.status === 'nao_autorizado' || data.status === 'inativo' || data.status === 'convite_pendente') {
+    return {
+      status: data.status,
+      error: data.error,
+    };
+  }
+
+  return {
+    status: 'erro',
+    error: data.error || 'Não foi possível concluir a autenticação.',
+  };
+}
+
+export async function loginComEmailSenha(
+  email: string,
+  password: string
+): Promise<AuthAttemptResult> {
+  return postAuthEndpoint('/api/auth/login', { email, password });
+}
+
+export async function reivindicarAdminLocal(
+  email: string,
+  nome: string,
+  password: string
+): Promise<AuthAttemptResult> {
+  return postAuthEndpoint('/api/auth/claim-admin', { email, nome, password });
+}
+
+export async function registrarConvidadoLocal(
+  email: string,
+  password: string
+): Promise<AuthAttemptResult> {
+  return postAuthEndpoint('/api/auth/register-invited', { email, password });
+}
+
+export function encerrarSessao(): void {
+  clearSessionTokens();
+}
+
+export async function carregarBootstrapDados(): Promise<BootstrapWorkspaceData> {
+  return apiFetch<BootstrapWorkspaceData>('/api/bootstrap');
 }
 
 export async function inicializarRegrasEFeriadosPadrao(

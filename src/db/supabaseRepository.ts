@@ -152,6 +152,14 @@ export async function verificarOuProvisionarUsuarioSupabase(params: {
       if (invite && invite.ativo && String(invite.email).toLowerCase() === emailLower) {
         papel = invite.papel as PapelUsuario;
         nomePadrao = invite.nome || nomePadrao;
+      } else {
+        const { count, error: countErr } = await supabase
+          .from('members')
+          .select('id', { count: 'exact', head: true });
+        if (countErr) throw countErr;
+        if ((count ?? 0) === 0) {
+          papel = 'admin';
+        }
       }
     }
 
@@ -161,7 +169,6 @@ export async function verificarOuProvisionarUsuarioSupabase(params: {
 
     let supabaseUserId = toUuidOrNull(params.uid);
     if (!supabaseUserId) {
-      // Garante usuário correspondente em auth.users do Supabase quando autenticado via Google/Firebase
       const { data: listData } = await supabase.auth.admin.listUsers({
         page: 1,
         perPage: 1000,

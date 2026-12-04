@@ -28,6 +28,7 @@ export const members = pgTable('members', {
   nome: text('nome').notNull(),
   papel: text('papel').$type<PapelUsuario>().notNull().default('colaborador'),
   ativo: boolean('ativo').notNull().default(true),
+  passwordHash: text('password_hash'),
   adminUids: jsonb('admin_uids').$type<string[]>().notNull().default([]),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

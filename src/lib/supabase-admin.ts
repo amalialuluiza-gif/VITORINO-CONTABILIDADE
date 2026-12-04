@@ -74,3 +74,23 @@ export function getSupabaseAdmin(): SupabaseClient {
 
   return cachedAdminClient;
 }
+
+export function createSupabaseAuthClient(): SupabaseClient {
+  const url = normalizeSupabaseUrl(process.env.SUPABASE_URL);
+  const key =
+    normalizeSupabaseKey(process.env.SUPABASE_ANON_KEY) ||
+    normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+  if (!url || !key) {
+    throw new Error(
+      'Supabase Auth não configurado: defina SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY (ou SUPABASE_ANON_KEY).'
+    );
+  }
+
+  return createClient(url, key, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+}

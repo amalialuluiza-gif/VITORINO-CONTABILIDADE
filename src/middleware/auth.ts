@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
-import { adminAuth } from '../lib/firebase-admin.ts';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../lib/supabase-admin.ts';
+import { verifyLocalSessionToken } from '../lib/passwordAuth.ts';
 import { findActiveMember } from '../db/dataProvider.ts';
 import type { MemberPrivate } from '../types.ts';
 
@@ -34,38 +34,35 @@ export const requireAuth = async (
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    if (!decoded.email || decoded.email_verified === false) {
-      return res.status(401).json({ error: 'E-mail não verificado na conta Google.' });
+    if (isSupabaseConfigured()) {
+      const { data, error } = await getSupabaseAdmin().auth.getUser(token);
+      if (error || !data?.user?.email) {
+        return res.status(401).json({ error: 'Não autorizado: sessão Supabase inválida ou expirada.' });
+      }
+      req.user = {
+        uid: data.user.id,
+        email: data.user.email,
+        emailVerified: Boolean(data.user.email_confirmed_at),
+        name:
+          typeof data.user.user_metadata?.full_name === 'string'
+            ? data.user.user_metadata.full_name
+            : undefined,
+      };
+      return next();
+    }
+
+    const claims = verifyLocalSessionToken(token);
+    if (!claims) {
+      return res.status(401).json({ error: 'Não autorizado: sessão inválida ou expirada.' });
     }
     req.user = {
-      uid: decoded.uid,
-      email: decoded.email,
+      uid: claims.uid,
+      email: claims.email,
       emailVerified: true,
-      name: typeof decoded.name === 'string' ? decoded.name : undefined,
     };
     return next();
-  } catch (firebaseErr) {
-    if (isSupabaseConfigured()) {
-      try {
-        const { data, error } = await getSupabaseAdmin().auth.getUser(token);
-        if (!error && data?.user?.email) {
-          req.user = {
-            uid: data.user.id,
-            email: data.user.email,
-            emailVerified: Boolean(data.user.email_confirmed_at),
-            name:
-              typeof data.user.user_metadata?.full_name === 'string'
-                ? data.user.user_metadata.full_name
-                : undefined,
-          };
-          return next();
-        }
-      } catch {
-        // Fallback failed as well
-      }
-    }
-    console.error('Erro ao validar token de sessão:', firebaseErr);
+  } catch (authErr) {
+    console.error('Erro ao validar token de sessão:', authErr);
     return res.status(401).json({ error: 'Não autorizado: sessão inválida ou expirada.' });
   }
 };

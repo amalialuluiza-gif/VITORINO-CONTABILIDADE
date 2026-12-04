@@ -201,8 +201,8 @@ export function BackupGuiaView({
           </li>
           <li>
             <strong>Cadastro da equipe:</strong> o administrador inicial acessa primeiro, abre{' '}
-            <em>Equipe e Segurança</em>, cadastra os e-mails Google dos colegas e gerencia
-            permissões e desativações de acesso.
+            <em>Equipe e Segurança</em>, cadastra os e-mails dos colegas registrados no Supabase
+            Auth e gerencia permissões e desativações de acesso.
           </li>
           <li>
             <strong>Testes automatizados de prazos:</strong> execute{' '}

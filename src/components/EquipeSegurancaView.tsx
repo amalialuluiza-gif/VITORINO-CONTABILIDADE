@@ -71,7 +71,7 @@ export function EquipeSegurancaView({
       setEmail('');
       setNome('');
       setSyncMsg(
-        'Convite salvo. Assim que o colega entrar com essa conta Google, o acesso compartilhado será liberado.'
+        'Convite salvo. Assim que o colega entrar com esse e-mail e senha cadastrados, o acesso compartilhado será liberado.'
       );
     } finally {
       setEnviando(false);
@@ -222,7 +222,7 @@ export function EquipeSegurancaView({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="email.google@escritorio.com.br"
+                    placeholder="colega@escritorio.com.br"
                     className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg"
                   />
                   <button
